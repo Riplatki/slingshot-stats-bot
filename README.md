@@ -23,7 +23,7 @@ Then run `/setup-dashboard` in your `#live-dashboard` Discord channel to pin the
 
 ## 3. Connect Roblox Studio (`DiscordTelemetryService`)
 1. In Roblox Studio → **Game Settings → Security**, enable **Allow HTTP Requests**.
-2. Open `ServerScriptService.Server.DiscordTelemetryService` and set:
+2. Open `ServerScriptService.Server.GameTelemetryService` and set:
    - `EndpointUrl = "https://your-bot-host.example.com"` *(or your `http://localhost:3000` / ngrok / Railway / Render URL)*
    - `ApiSecret = "<same API_SECRET as .env>"`
    - Set `SendInStudio = true` if you want to test telemetry from Studio Play Solo.
@@ -31,4 +31,4 @@ Then run `/setup-dashboard` in your `#live-dashboard` Discord channel to pin the
 
 ## 4. Deploy 24/7 (Railway / Render / VPS)
 - Push this folder (`slingshot-stats-bot`) to a private GitHub repo and deploy on **Railway** or **Render** (includes `Dockerfile` and `Procfile`).
-- Set the environment variables from `.env` in your host's dashboard and copy your public `https://...` URL into `DiscordTelemetryService`.
+- Set the environment variables from `.env` in your host's dashboard and copy your public `https://...` URL into `GameTelemetryService`.

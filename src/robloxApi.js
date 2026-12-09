@@ -122,7 +122,7 @@ class RobloxApiClient {
     }
     const url = `https://apis.roblox.com/messaging-service/v1/universes/${encodeURIComponent(
       this.config.universeId
-    )}/topics/DiscordLiveOps_v1`;
+    )}/topics/GameLiveOps_v1`;
     const body = JSON.stringify({
       message: JSON.stringify({ type: commandType, payload, issuedBy }),
     });
