@@ -1,0 +1,19 @@
+{
+  "name": "slingshot-stats-bot",
+  "version": "1.0.0",
+  "description": "Live Roblox game stats, retention/algorithm radar, server browser, and Live-Ops Discord bot for Slingshot Fertilizer For Plants!",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "deploy-commands": "node src/deployCommands.js",
+    "test": "node scripts/self-test.js"
+  },
+  "dependencies": {
+    "discord.js": "^14.18.0",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

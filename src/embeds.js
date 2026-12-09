@@ -1,0 +1,409 @@
+const { EmbedBuilder } = require("discord.js");
+
+function fmtInt(n) {
+  return Math.round(Number(n || 0)).toLocaleString("en-US");
+}
+
+function fmtShort(n) {
+  const num = Number(n || 0);
+  if (num >= 1e12) return (num / 1e12).toFixed(2) + "T";
+  if (num >= 1e9) return (num / 1e9).toFixed(2) + "B";
+  if (num >= 1e6) return (num / 1e6).toFixed(2) + "M";
+  if (num >= 1e3) return (num / 1e3).toFixed(1) + "K";
+  return Math.round(num).toLocaleString("en-US");
+}
+
+function fmtDur(sec) {
+  const s = Math.max(0, Math.floor(Number(sec || 0)));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${rem}s`;
+  return `${rem}s`;
+}
+
+function bar(pct, len = 10) {
+  const clamped = Math.max(0, Math.min(100, Number(pct || 0)));
+  const filled = Math.round((clamped / 100) * len);
+  return "█".repeat(filled) + "░".repeat(len - filled);
+}
+
+function buildExecutiveEmbed(stats, isDashboard = false) {
+  const g = stats.growth;
+  const h24 = stats.health.h24;
+  const ret = stats.retention;
+  const rev = stats.revenue;
+
+  const visits = g ? fmtInt(g.latest.visits) : "—";
+  const favs = g ? fmtInt(g.latest.favorites) : "—";
+  const likeStr = g
+    ? `${g.likeRatio}% (${fmtInt(g.latest.up_votes)} 👍 / ${fmtInt(g.latest.down_votes)} 👎)`
+    : "Polling Roblox...";
+
+  const avgMin = h24.avgSec > 0 ? fmtDur(h24.avgSec) : "No closed/active data yet";
+  const medMin = h24.medianSec > 0 ? fmtDur(h24.medianSec) : "—";
+
+  return new EmbedBuilder()
+    .setTitle(
+      isDashboard
+        ? "🌱 Slingshot Fertilizer For Plants! — Live Dashboard"
+        : "🌱 Slingshot Fertilizer For Plants! — Live Health & Stats"
+    )
+    .setColor(0x3bd16f)
+    .setDescription(`**Algorithm Verdict:** ${stats.verdict}`)
+    .addFields(
+      {
+        name: "👥 Live Players",
+        value: [
+          `**CCU:** \`${fmtInt(stats.ccu)}\` (${stats.activeServers} active servers)`,
+          `**Peak Today:** \`${fmtInt(stats.peakToday)}\` | **All-Time:** \`${fmtInt(stats.peakAllTime)}\``,
+          `**Telemetry Connected:** \`${fmtInt(stats.telemetryCcu)}\` players`,
+        ].join("\n"),
+        inline: true,
+      },
+      {
+        name: "📈 Roblox Public Stats",
+        value: [
+          `**Visits:** \`${visits}\``,
+          `**Favorites:** \`${favs}\``,
+          `**Like Ratio:** ${likeStr}`,
+        ].join("\n"),
+        inline: true,
+      },
+      {
+        name: "⏱️ Session Health (24h)",
+        value: [
+          `**Avg Session:** \`${avgMin}\``,
+          `**Median:** \`${medMin}\``,
+          `**5m+ / 15m+:** \`${h24.pct5m}%\` / \`${h24.pct15m}%\``,
+        ].join("\n"),
+        inline: true,
+      },
+      {
+        name: "🔁 Retention & Growth",
+        value: [
+          `**Returning (24h):** \`${ret.returningPct24h}%\` (${ret.returning24h}/${ret.active24h})`,
+          `**D1 Estimate:** \`${ret.d1Pct}%\``,
+          `**Visits/hr:** \`${g ? fmtInt(g.visitsPerHr) : 0}\``,
+        ].join("\n"),
+        inline: true,
+      },
+      {
+        name: "💰 Monetization",
+        value: [
+          `**24h Robux:** \`R$ ${fmtInt(rev.today.robux)}\` (${rev.today.txCount} sales)`,
+          `**All-Time:** \`R$ ${fmtInt(rev.all.robux)}\``,
+          `**Conversion:** \`${rev.conversionPct}%\` | **ARPPU:** \`R$ ${fmtInt(rev.arppu)}\``,
+        ].join("\n"),
+        inline: true,
+      },
+      {
+        name: "🛡️ Stability",
+        value: [
+          `**Server Errors (24h):** \`${fmtInt(stats.recentErrors)}\``,
+          `**Place ID:** \`82842620795855\``,
+          `**Updated:** <t:${Math.floor(Date.now() / 1000)}:R>`,
+        ].join("\n"),
+        inline: true,
+      }
+    )
+    .setFooter({ text: isDashboard ? "Auto-updates every 45 seconds • Use /servers to inspect players" : "Use /servers, /health, /funnel, /retention, /revenue for deep dives" })
+    .setTimestamp();
+}
+
+function buildServersOverviewEmbed(servers) {
+  if (!servers || servers.length === 0) {
+    return new EmbedBuilder()
+      .setTitle("🖥️ Active Game Servers (0)")
+      .setColor(0xffb703)
+      .setDescription(
+        "No live servers are currently reporting telemetry.\n\nMake sure `DiscordTelemetryService` has your bot URL + `API_SECRET` set and **Allow HTTP Requests** is enabled in Game Settings."
+      )
+      .setTimestamp();
+  }
+
+  const totalPlayers = servers.reduce((a, s) => a + Number(s.live_count || 0), 0);
+  const lines = servers.slice(0, 15).map((s, idx) => {
+    const shortId = s.job_id.slice(0, 8);
+    const studioTag = s.is_studio ? " `[STUDIO]`" : "";
+    return `**#${idx + 1}** \`${shortId}\`${studioTag} — **${s.live_count}/${s.max_players}** players • Created <t:${s.created_at}:R> • FPS \`${Math.round(
+      s.fps
+    )}\` • ☁️ ${s.weather}`;
+  });
+
+  return new EmbedBuilder()
+    .setTitle(`🖥️ Active Game Servers (${servers.length} servers • ${totalPlayers} players)`)
+    .setColor(0x00b4d8)
+    .setDescription(lines.join("\n") + "\n\nSelect a server below to inspect every player inside it.")
+    .setTimestamp();
+}
+
+function buildServerDetailEmbed(detail) {
+  const { server, players } = detail;
+  const boosts = JSON.parse(server.active_boosts_json || "{}");
+  const activeBoostList = Object.entries(boosts)
+    .filter(([, v]) => Number(v) > 1)
+    .map(([k, v]) => `${k} ${v}x`);
+
+  const rosterLines =
+    players.length === 0
+      ? ["*(Server has 0 players right now)*"]
+      : players.slice(0, 20).map((p, idx) => {
+          const tag = p.is_new ? "🆕" : "🔁";
+          const verified = p.has_verified_badge ? "☑️" : "";
+          return `**${idx + 1}. ${tag} @${p.username}**${verified} — Session: \`${fmtDur(p.session_sec)}\` (Total: \`${fmtDur(
+            p.lifetime_playtime_sec
+          )}\`)\n   ↳ Biome **#${p.highest_biome}** • \`${p.slingshot_name}\` + \`${p.fertilizer_name}\` • Fence Lv.**${
+            p.fence_level
+          }** • \`$${fmtShort(p.income_per_sec)}/s\``;
+        });
+
+  return new EmbedBuilder()
+    .setTitle(`🖥️ Server \`${server.job_id.slice(0, 12)}\` (${players.length}/${server.max_players} players)`)
+    .setColor(0x3a86ff)
+    .addFields(
+      {
+        name: "Server Info",
+        value: [
+          `**Started:** <t:${server.created_at}:R> (<t:${server.created_at}:t>)`,
+          `**Last Heartbeat:** <t:${server.last_seen_at}:R>`,
+          `**Server FPS:** \`${Math.round(server.fps)}\` | **Weather:** \`${server.weather}\``,
+          `**Active Boosts:** ${activeBoostList.length ? activeBoostList.join(", ") : "None"}`,
+        ].join("\n"),
+        inline: false,
+      },
+      {
+        name: `Players Inside (${players.length})`,
+        value: rosterLines.join("\n").slice(0, 1024),
+        inline: false,
+      }
+    )
+    .setFooter({ text: `Full JobId: ${server.job_id}` })
+    .setTimestamp();
+}
+
+function buildPlayerEmbed(profile) {
+  const lt = profile.lifetime;
+  const live = profile.live;
+  const statusLine = live
+    ? `🟢 **ONLINE** in \`${live.job_id.slice(0, 8)}\` (Session: \`${fmtDur(live.session_sec)}\`)`
+    : `⚫ **OFFLINE** (Last seen <t:${lt.last_seen_at}:R>)`;
+
+  return new EmbedBuilder()
+    .setTitle(`👤 ${lt.display_name} (@${lt.username})`)
+    .setColor(live ? 0x3bd16f : 0x6c757d)
+    .setDescription(statusLine)
+    .addFields(
+      {
+        name: "Lifetime Activity",
+        value: [
+          `**Total Playtime:** \`${fmtDur(lt.total_playtime_sec)}\``,
+          `**Sessions:** \`${fmtInt(lt.total_sessions)}\``,
+          `**First Joined:** <t:${lt.first_seen_at}:R>`,
+          `**Account Age:** \`${fmtInt(lt.account_age)} days\``,
+        ].join("\n"),
+        inline: true,
+      },
+      {
+        name: "Game Progression",
+        value: [
+          `**Highest Biome:** \`#${lt.highest_biome}/21\``,
+          `**Slingshot:** \`${lt.slingshot_name}\``,
+          `**Fertilizer:** \`${lt.fertilizer_name}\``,
+          `**Fence / Throw Lv:** \`Lv.${lt.fence_level}\` / \`Lv.${lt.throw_level}\``,
+          `**Best Income/s:** \`$${fmtShort(lt.income_per_sec)}/s\``,
+        ].join("\n"),
+        inline: true,
+      },
+      {
+        name: "Economy & Funnel",
+        value: [
+          `**Robux Spent:** \`R$ ${fmtInt(lt.total_robux_spent)}\``,
+          `**Daily Streak:** \`${lt.daily_streak} days\``,
+          `**Codes Redeemed:** \`${lt.redeemed_codes_count}\``,
+          `**Onboarding Step:** \`${profile.furthestStep}/7\``,
+        ].join("\n"),
+        inline: true,
+      }
+    )
+    .setFooter({ text: `UserId: ${lt.user_id}` })
+    .setTimestamp();
+}
+
+function buildHealthEmbed(health) {
+  const fmtWin = (label, w) =>
+    `**${label}** (${w.count} sessions)\nAvg \`${fmtDur(w.avgSec)}\` • Med \`${fmtDur(w.medianSec)}\`\nStay 2m+: \`${w.pct2m}%\` | 5m+: \`${w.pct5m}%\` | 15m+: \`${w.pct15m}%\` | 30m+: \`${w.pct30m}%\``;
+
+  return new EmbedBuilder()
+    .setTitle("⏱️ Session Length & Algorithm Health")
+    .setColor(0x9b5de5)
+    .setDescription(
+      "Roblox Home Recommendations heavily reward **12–18+ min average sessions** and high **5m+ / 15m+ survival**."
+    )
+    .addFields(
+      { name: "Last 1 Hour", value: fmtWin("1h", health.h1), inline: false },
+      { name: "Last 24 Hours", value: fmtWin("24h", health.h24), inline: false },
+      { name: "Last 7 Days", value: fmtWin("7d", health.d7), inline: false }
+    )
+    .setTimestamp();
+}
+
+function buildFunnelEmbed(funnel) {
+  const lines = funnel.steps.map(
+    (s) =>
+      `**${s.step}. ${s.name}**\n\`${bar(s.pctOfJoined, 12)}\` **${s.pctOfJoined}%** (${fmtInt(
+        s.count
+      )} players • step conv: \`${s.stepConversionPct}%\`)`
+  );
+  return new EmbedBuilder()
+    .setTitle("🧭 First-5-Minute Onboarding Funnel")
+    .setColor(0xf77f00)
+    .setDescription(lines.join("\n\n"))
+    .setFooter({ text: `Total tracked starters: ${fmtInt(funnel.base)}` })
+    .setTimestamp();
+}
+
+function buildRetentionEmbed(ret) {
+  const codeLines =
+    ret.topCodes.length > 0
+      ? ret.topCodes.map((c) => `• \`${c.code}\`: **${fmtInt(c.cnt)}** claims`).join("\n")
+      : "No code redemptions tracked yet.";
+
+  return new EmbedBuilder()
+    .setTitle("🔁 Retention, Streaks & Promo Codes")
+    .setColor(0x00bbf9)
+    .addFields(
+      {
+        name: "Player Return Metrics",
+        value: [
+          `**Total Tracked Players:** \`${fmtInt(ret.totalPlayers)}\``,
+          `**Active (24h):** \`${fmtInt(ret.active24h)}\` (New: \`${ret.new24h}\` | Returning: \`${ret.returning24h}\`)`,
+          `**Returning Share (24h):** \`${ret.returningPct24h}%\``,
+          `**D1 Return Estimate:** \`${ret.d1Pct}%\` (${ret.d1Returned}/${ret.d1Eligible} eligible)`,
+        ].join("\n"),
+        inline: false,
+      },
+      {
+        name: "Daily Streak Distribution",
+        value: `0 days: \`${ret.streaks.s0}\` • 1–2d: \`${ret.streaks.s1_2}\` • 3–6d: \`${ret.streaks.s3_6}\` • 7d+: \`${ret.streaks.s7p}\``,
+        inline: false,
+      },
+      {
+        name: "Top Redeemed Codes",
+        value: codeLines,
+        inline: false,
+      }
+    )
+    .setTimestamp();
+}
+
+function buildRevenueEmbed(rev) {
+  const itemLines =
+    rev.topItems.length > 0
+      ? rev.topItems
+          .map((i, idx) => `**${idx + 1}. ${i.item_name}** (${i.item_kind}) — \`R$ ${fmtInt(i.robux)}\` (${i.sales} sales)`)
+          .join("\n")
+      : "No purchases recorded yet.";
+
+  return new EmbedBuilder()
+    .setTitle("💰 Monetization & Robux Revenue")
+    .setColor(0xffbe0b)
+    .addFields(
+      { name: "Last 24h", value: `\`R$ ${fmtInt(rev.today.robux)}\`\n${rev.today.txCount} sales (${rev.today.buyers} buyers)`, inline: true },
+      { name: "Last 7 Days", value: `\`R$ ${fmtInt(rev.d7.robux)}\`\n${rev.d7.txCount} sales (${rev.d7.buyers} buyers)`, inline: true },
+      { name: "All-Time", value: `\`R$ ${fmtInt(rev.all.robux)}\`\nConv: \`${rev.conversionPct}%\` | ARPPU: \`R$ ${fmtInt(rev.arppu)}\``, inline: true },
+      { name: "Top-Selling Items", value: itemLines, inline: false }
+    )
+    .setTimestamp();
+}
+
+function buildProgressionEmbed(prog) {
+  const t = Math.max(1, prog.total);
+  const pct = (n) => Math.round((n / t) * 100);
+  const b = prog.biomes;
+
+  const fenceStr =
+    prog.fences.length > 0 ? prog.fences.map((f) => `Lv.${f.fence_level}: \`${f.cnt}\``).join(" • ") : "No data yet";
+  const slingStr =
+    prog.topSlingshots.length > 0 ? prog.topSlingshots.map((s) => `• ${s.slingshot_name}: \`${s.cnt}\``).join("\n") : "No data yet";
+  const fertStr =
+    prog.topFertilizers.length > 0 ? prog.topFertilizers.map((f) => `• ${f.fertilizer_name}: \`${f.cnt}\``).join("\n") : "No data yet";
+
+  return new EmbedBuilder()
+    .setTitle(`📊 Progression & Balance Walls (${fmtInt(prog.total)} players)`)
+    .setColor(0x06d6a0)
+    .addFields(
+      {
+        name: "Highest Biome Distribution",
+        value: [
+          `Biome 1: \`${b.b1}\` (${pct(b.b1)}%)`,
+          `Biomes 2–5: \`${b.b2_5}\` (${pct(b.b2_5)}%)`,
+          `Biomes 6–10: \`${b.b6_10}\` (${pct(b.b6_10)}%)`,
+          `Biomes 11–15: \`${b.b11_15}\` (${pct(b.b11_15)}%)`,
+          `Biomes 16–21: \`${b.b16_21}\` (${pct(b.b16_21)}%)`,
+        ].join("\n"),
+        inline: false,
+      },
+      { name: "Fence Levels", value: fenceStr, inline: false },
+      { name: "Popular Slingshots", value: slingStr, inline: true },
+      { name: "Popular Fertilizers", value: fertStr, inline: true }
+    )
+    .setTimestamp();
+}
+
+function buildGrowthEmbed(growth) {
+  if (!growth) {
+    return new EmbedBuilder()
+      .setTitle("🚀 Growth & Algorithm Velocity")
+      .setColor(0x4cc9f0)
+      .setDescription("Waiting for first Roblox Games API snapshot...")
+      .setTimestamp();
+  }
+  const s = growth.latest;
+  return new EmbedBuilder()
+    .setTitle("🚀 Growth & Algorithm Velocity")
+    .setColor(0x4cc9f0)
+    .addFields(
+      { name: "Live CCU", value: `\`${fmtInt(s.playing)}\` (1h Δ: \`${growth.ccuDeltaHr >= 0 ? "+" : ""}${growth.ccuDeltaHr}\`)`, inline: true },
+      { name: "Visits", value: `\`${fmtInt(s.visits)}\`\n+${fmtInt(growth.visitsPerHr)}/hr • +${fmtInt(growth.visits24h)}/24h`, inline: true },
+      { name: "Favorites", value: `\`${fmtInt(s.favorites)}\`\n+${fmtInt(growth.favsPerHr)}/hr`, inline: true },
+      { name: "Vote Health", value: `**${growth.likeRatio}%** (${fmtInt(s.up_votes)} 👍 / ${fmtInt(s.down_votes)} 👎)`, inline: false }
+    )
+    .setTimestamp();
+}
+
+function buildErrorsEmbed(errors) {
+  if (!errors || errors.length === 0) {
+    return new EmbedBuilder()
+      .setTitle("🐛 Server Script Errors")
+      .setColor(0x3bd16f)
+      .setDescription("Zero server errors logged!")
+      .setTimestamp();
+  }
+  const lines = errors.map(
+    (e, idx) => `**#${idx + 1}** (\`${e.count}x\` • last <t:${e.last_seen_at}:R>)\n\`\`\`${e.message.slice(0, 180)}\`\`\``
+  );
+  return new EmbedBuilder()
+    .setTitle(`🐛 Recent Server Errors (${errors.length} unique)`)
+    .setColor(0xe63946)
+    .setDescription(lines.join("\n").slice(0, 4000))
+    .setTimestamp();
+}
+
+module.exports = {
+  fmtInt,
+  fmtShort,
+  fmtDur,
+  buildExecutiveEmbed,
+  buildServersOverviewEmbed,
+  buildServerDetailEmbed,
+  buildPlayerEmbed,
+  buildHealthEmbed,
+  buildFunnelEmbed,
+  buildRetentionEmbed,
+  buildRevenueEmbed,
+  buildProgressionEmbed,
+  buildGrowthEmbed,
+  buildErrorsEmbed,
+};

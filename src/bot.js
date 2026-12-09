@@ -1,0 +1,408 @@
+const {
+  Client,
+  GatewayIntentBits,
+  ActionRowBuilder,
+  StringSelectMenuBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+  PermissionFlagsBits,
+} = require("discord.js");
+const embeds = require("./embeds");
+
+class DiscordBot {
+  constructor(config, db, getRobloxApi) {
+    this.config = config;
+    this.db = db;
+    this.getRobloxApi = getRobloxApi;
+    this.ready = false;
+    this.dashboardTimer = null;
+
+    this.client = new Client({
+      intents: [GatewayIntentBits.Guilds],
+    });
+    this.#wireEvents();
+  }
+
+  #isAdmin(interaction) {
+    if (this.config.adminRoleId && interaction.member?.roles?.cache?.has(this.config.adminRoleId)) {
+      return true;
+    }
+    return Boolean(interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild));
+  }
+
+  #wireEvents() {
+    this.client.once("ready", () => {
+      this.ready = true;
+      console.log(`[Discord] Logged in as ${this.client.user.tag}`);
+      this.#startDashboardLoop();
+    });
+
+    this.client.on("interactionCreate", async (interaction) => {
+      try {
+        if (interaction.isChatInputCommand()) {
+          await this.#handleSlash(interaction);
+        } else if (interaction.isStringSelectMenu()) {
+          await this.#handleSelect(interaction);
+        } else if (interaction.isButton()) {
+          await this.#handleButton(interaction);
+        }
+      } catch (err) {
+        console.error("[Discord] Interaction error:", err);
+        const msg = { content: `Error: ${err.message}`, ephemeral: true };
+        if (interaction.replied || interaction.deferred) {
+          await interaction.followUp(msg).catch(() => {});
+        } else {
+          await interaction.reply(msg).catch(() => {});
+        }
+      }
+    });
+  }
+
+  #buildServerComponents(servers) {
+    const rows = [];
+    if (servers.length > 0) {
+      const options = servers.slice(0, 25).map((s, idx) => ({
+        label: `#${idx + 1} (${s.live_count}/${s.max_players}) • ${s.job_id.slice(0, 8)}`,
+        description: `Weather: ${s.weather} | FPS: ${Math.round(s.fps)}`,
+        value: s.job_id,
+      }));
+      rows.push(
+        new ActionRowBuilder().addComponents(
+          new StringSelectMenuBuilder()
+            .setCustomId("server_select")
+            .setPlaceholder("Pick a server to view all players inside...")
+            .addOptions(options)
+        )
+      );
+    }
+    rows.push(
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId("servers_refresh")
+          .setLabel("Refresh Servers")
+          .setStyle(ButtonStyle.Secondary)
+      )
+    );
+    return rows;
+  }
+
+  async #handleSlash(interaction) {
+    const name = interaction.commandName;
+
+    if (name === "stats") {
+      return interaction.reply({ embeds: [embeds.buildExecutiveEmbed(this.db.getExecutiveStats(), false)] });
+    }
+
+    if (name === "servers") {
+      const servers = this.db.getActiveServers();
+      return interaction.reply({
+        embeds: [embeds.buildServersOverviewEmbed(servers)],
+        components: this.#buildServerComponents(servers),
+      });
+    }
+
+    if (name === "player") {
+      const q = interaction.options.getString("query", true);
+      const profile = this.db.getPlayerProfile(q);
+      if (!profile) {
+        return interaction.reply({ content: `No player found matching \`${q}\`.`, ephemeral: true });
+      }
+      return interaction.reply({ embeds: [embeds.buildPlayerEmbed(profile)] });
+    }
+
+    if (name === "health") {
+      return interaction.reply({ embeds: [embeds.buildHealthEmbed(this.db.getSessionHealth())] });
+    }
+
+    if (name === "funnel") {
+      return interaction.reply({ embeds: [embeds.buildFunnelEmbed(this.db.getFunnelStats())] });
+    }
+
+    if (name === "retention") {
+      return interaction.reply({ embeds: [embeds.buildRetentionEmbed(this.db.getRetentionStats())] });
+    }
+
+    if (name === "revenue") {
+      return interaction.reply({ embeds: [embeds.buildRevenueEmbed(this.db.getRevenueStats())] });
+    }
+
+    if (name === "progression") {
+      return interaction.reply({ embeds: [embeds.buildProgressionEmbed(this.db.getProgressionStats())] });
+    }
+
+    if (name === "growth") {
+      const api = this.getRobloxApi?.();
+      if (api) await api.pollOnce();
+      return interaction.reply({ embeds: [embeds.buildGrowthEmbed(this.db.getGrowthVelocity())] });
+    }
+
+    if (name === "errors") {
+      return interaction.reply({ embeds: [embeds.buildErrorsEmbed(this.db.getRecentErrors(8))] });
+    }
+
+    // Admin Live-Ops commands
+    if (!this.#isAdmin(interaction)) {
+      return interaction.reply({ content: "You need Manage Server or the configured Admin role to run Live-Ops commands.", ephemeral: true });
+    }
+
+    if (name === "setup-dashboard") {
+      await interaction.deferReply({ ephemeral: true });
+      const msg = await interaction.channel.send({
+        embeds: [embeds.buildExecutiveEmbed(this.db.getExecutiveStats(), true)],
+      });
+      await msg.pin().catch(() => {});
+      this.db.setMeta("dashboard_channel_id", interaction.channel.id);
+      this.db.setMeta("dashboard_message_id", msg.id);
+      return interaction.editReply({ content: `Live dashboard pinned in <#${interaction.channel.id}> and set to auto-update every 45s.` });
+    }
+
+    if (name === "announce") {
+      const message = interaction.options.getString("message", true);
+      const color = interaction.options.getString("color") || "#FFD166";
+      const issuedBy = interaction.user.tag;
+      this.db.queueCommand("announce", { message, color }, issuedBy);
+      const oc = await this.getRobloxApi?.()?.publishOpenCloud("announce", { message, color }, issuedBy);
+      return interaction.reply({
+        content: `Queued global announcement: \`${message}\`\nDelivery: ${oc?.sent ? "Instant (Open Cloud) + Heartbeat backup" : "Within ~30s via Server Heartbeat"}`,
+        ephemeral: true,
+      });
+    }
+
+    if (name === "event") {
+      const sub = interaction.options.getSubcommand();
+      const issuedBy = interaction.user.tag;
+      if (sub === "weather") {
+        const weatherKey = interaction.options.getString("type", true);
+        const duration = interaction.options.getInteger("duration") || 150;
+        const payload = { weatherKey, duration };
+        this.db.queueCommand("weather", payload, issuedBy);
+        const oc = await this.getRobloxApi?.()?.publishOpenCloud("weather", payload, issuedBy);
+        return interaction.reply({
+          content: `Queued global weather **${weatherKey}** (${duration}s).\nDelivery: ${oc?.sent ? "Instant (Open Cloud) + Heartbeat backup" : "Within ~30s via Server Heartbeat"}`,
+          ephemeral: true,
+        });
+      }
+      if (sub === "boost") {
+        const eventKey = interaction.options.getString("type", true);
+        const multiplier = interaction.options.getNumber("multiplier") || 2;
+        const duration = interaction.options.getInteger("duration") || 300;
+        const payload = { eventKey, multiplier, duration };
+        this.db.queueCommand("boost", payload, issuedBy);
+        const oc = await this.getRobloxApi?.()?.publishOpenCloud("boost", payload, issuedBy);
+        return interaction.reply({
+          content: `Queued global event **${eventKey}** (${multiplier}x for ${duration}s).\nDelivery: ${oc?.sent ? "Instant (Open Cloud) + Heartbeat backup" : "Within ~30s via Server Heartbeat"}`,
+          ephemeral: true,
+        });
+      }
+    }
+
+    if (name === "kick") {
+      const target = interaction.options.getString("player", true);
+      const reason = interaction.options.getString("reason") || "Removed by a game moderator.";
+      const issuedBy = interaction.user.tag;
+      const payload = { target, reason };
+      this.db.queueCommand("kick", payload, issuedBy);
+      const oc = await this.getRobloxApi?.()?.publishOpenCloud("kick", payload, issuedBy);
+      return interaction.reply({
+        content: `Queued global kick for \`${target}\` (Reason: ${reason}).\nDelivery: ${oc?.sent ? "Instant (Open Cloud) + Heartbeat backup" : "Within ~30s via Server Heartbeat"}`,
+        ephemeral: true,
+      });
+    }
+  }
+
+  async #handleSelect(interaction) {
+    if (interaction.customId === "server_select") {
+      const jobId = interaction.values[0];
+      const detail = this.db.getServerDetail(jobId);
+      if (!detail) {
+        return interaction.reply({ content: "That server has closed.", ephemeral: true });
+      }
+      return interaction.update({
+        embeds: [embeds.buildServerDetailEmbed(detail)],
+        components: [
+          new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+              .setCustomId("servers_refresh")
+              .setLabel("Back to All Servers")
+              .setStyle(ButtonStyle.Secondary)
+          ),
+        ],
+      });
+    }
+  }
+
+  async #handleButton(interaction) {
+    if (interaction.customId === "servers_refresh") {
+      const servers = this.db.getActiveServers();
+      return interaction.update({
+        embeds: [embeds.buildServersOverviewEmbed(servers)],
+        components: this.#buildServerComponents(servers),
+      });
+    }
+  }
+
+  async #sendToChannel(kind, embed) {
+    if (!this.ready) return;
+    const chanId = this.config.resolveChannel(kind);
+    if (!chanId) return;
+    try {
+      const ch = await this.client.channels.fetch(chanId);
+      if (ch && ch.isTextBased()) {
+        await ch.send({ embeds: [embed] });
+      }
+    } catch (err) {
+      console.warn(`[Discord] Failed sending to ${kind} (${chanId}):`, err.message);
+    }
+  }
+
+  async handleTelemetryEvent(type, payload, result) {
+    if (!this.ready) return;
+
+    if (type === "purchase") {
+      const embed = new EmbedBuilder()
+        .setTitle("💸 New Purchase!")
+        .setColor(0xffbe0b)
+        .setDescription(`**@${payload.username}** bought **${payload.itemName}** (${payload.itemKind})`)
+        .addFields(
+          { name: "Price", value: `\`R$ ${embeds.fmtInt(payload.robux)}\``, inline: true },
+          { name: "Into Session", value: `\`${embeds.fmtDur(payload.sessionSec)}\``, inline: true },
+          { name: "Server", value: `\`${String(payload.jobId || "").slice(0, 8)}\``, inline: true }
+        )
+        .setTimestamp();
+      await this.#sendToChannel("purchases", embed);
+    } else if (type === "rare_pull") {
+      const titleTag = [payload.mutation, payload.sizeName !== "Normal" ? payload.sizeName : "", payload.plantName]
+        .filter(Boolean)
+        .join(" ");
+      const embed = new EmbedBuilder()
+        .setTitle("🌟 Rare Exotic Pull!")
+        .setColor(0xc77dff)
+        .setDescription(`**@${payload.username}** just pulled **${titleTag}**!`)
+        .addFields(
+          { name: "Rarity", value: `\`${payload.rarity}\``, inline: true },
+          { name: "Odds", value: `\`1 in ${embeds.fmtInt(payload.oddsOneIn)}\``, inline: true },
+          { name: "Biome", value: `\`${payload.biomeName || "Unknown"}\``, inline: true }
+        )
+        .setTimestamp();
+      await this.#sendToChannel("pulls", embed);
+    } else if (type === "server_error" && result?.shouldAlert) {
+      const embed = new EmbedBuilder()
+        .setTitle(`🚨 Live Server Error (${result.count}x)`)
+        .setColor(0xe63946)
+        .setDescription(`\`\`\`\n${String(payload.message || "").slice(0, 800)}\n\`\`\``)
+        .addFields({ name: "Server", value: `\`${String(payload.jobId || "").slice(0, 12)}\``, inline: true })
+        .setTimestamp();
+      await this.#sendToChannel("bugs", embed);
+    } else if (type === "player_join") {
+      const isVip = payload.hasVerifiedBadge || (result?.totalRobuxSpent || 0) >= this.config.vipRobuxThreshold;
+      if (isVip) {
+        const embed = new EmbedBuilder()
+          .setTitle("👑 VIP / High-Value Player Joined!")
+          .setColor(0xffd166)
+          .setDescription(
+            `**@${payload.username}** joined server \`${String(payload.jobId || "").slice(0, 8)}\`\nLifetime Spend: \`R$ ${embeds.fmtInt(
+              result.totalRobuxSpent
+            )}\` | Verified: ${payload.hasVerifiedBadge ? "Yes" : "No"}`
+          )
+          .setTimestamp();
+        await this.#sendToChannel("alerts", embed);
+      }
+      if (this.config.channels.serverLogs) {
+        const logEmbed = new EmbedBuilder()
+          .setColor(0x3bd16f)
+          .setDescription(
+            `🟢 **@${payload.username}** joined \`${String(payload.jobId || "").slice(0, 8)}\` (${
+              result?.isReturning ? "Returning" : "New Player"
+            })`
+          )
+          .setTimestamp();
+        await this.#sendToChannel("serverLogs", logEmbed);
+      }
+    } else if (type === "player_leave" && this.config.channels.serverLogs) {
+      const logEmbed = new EmbedBuilder()
+        .setColor(0x6c757d)
+        .setDescription(
+          `🔴 **@${payload.username}** left \`${String(payload.jobId || "").slice(0, 8)}\` after \`${embeds.fmtDur(
+            payload.sessionSec
+          )}\``
+        )
+        .setTimestamp();
+      await this.#sendToChannel("serverLogs", logEmbed);
+    }
+  }
+
+  async handleApiAlert(alert) {
+    if (!this.ready) return;
+    if (alert.kind === "ccu_milestone") {
+      await this.#sendToChannel(
+        "alerts",
+        new EmbedBuilder()
+          .setTitle(`🎉 CCU Milestone Reached: ${embeds.fmtInt(alert.milestone)} Players!`)
+          .setColor(0x3bd16f)
+          .setDescription(`Live CCU just hit **${embeds.fmtInt(alert.ccu)}** (Total Visits: \`${embeds.fmtInt(alert.visits)}\`).`)
+          .setTimestamp()
+      );
+    } else if (alert.kind === "ccu_surge") {
+      await this.#sendToChannel(
+        "alerts",
+        new EmbedBuilder()
+          .setTitle("🚀 Sudden CCU Surge Detected!")
+          .setColor(0x00bbf9)
+          .setDescription(`CCU jumped from **${alert.fromCcu}** → **${alert.toCcu}** in under 15 minutes!`)
+          .setTimestamp()
+      );
+    } else if (alert.kind === "like_drop") {
+      await this.#sendToChannel(
+        "alerts",
+        new EmbedBuilder()
+          .setTitle("⚠️ Like Ratio Drop Warning")
+          .setColor(0xe63946)
+          .setDescription(
+            `Like Ratio dropped from **${alert.prevRatio}%** → **${alert.newRatio}%** (${alert.upVotes} 👍 / ${alert.downVotes} 👎). Check \`/errors\` and \`/funnel\`!`
+          )
+          .setTimestamp()
+      );
+    }
+  }
+
+  async #refreshDashboard() {
+    if (!this.ready) return;
+    const chId = this.db.getMeta("dashboard_channel_id", this.config.channels.dashboard);
+    const msgId = this.db.getMeta("dashboard_message_id", "");
+    if (!chId || !msgId) return;
+
+    try {
+      const ch = await this.client.channels.fetch(chId);
+      if (!ch || !ch.isTextBased()) return;
+      const msg = await ch.messages.fetch(msgId);
+      await msg.edit({ embeds: [embeds.buildExecutiveEmbed(this.db.getExecutiveStats(), true)] });
+    } catch (err) {
+      console.warn("[Dashboard] Refresh skipped:", err.message);
+    }
+  }
+
+  #startDashboardLoop() {
+    if (this.dashboardTimer) return;
+    this.dashboardTimer = setInterval(() => this.#refreshDashboard(), 45000);
+    this.dashboardTimer.unref?.();
+  }
+
+  async start() {
+    if (!this.config.discordToken) {
+      console.log("[Discord] DISCORD_TOKEN not set in .env — running HTTP telemetry API & Roblox poller only.");
+      return;
+    }
+    await this.client.login(this.config.discordToken);
+  }
+
+  stop() {
+    if (this.dashboardTimer) {
+      clearInterval(this.dashboardTimer);
+      this.dashboardTimer = null;
+    }
+    this.client.destroy();
+  }
+}
+
+module.exports = DiscordBot;
