@@ -189,11 +189,95 @@ class TelemetryDB {
         PRIMARY KEY (command_id, job_id)
       );
 
+      CREATE TABLE IF NOT EXISTS bug_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        username TEXT NOT NULL,
+        category TEXT NOT NULL,
+        description TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'open',
+        device_type TEXT DEFAULT 'Unknown',
+        screen_res TEXT DEFAULT '',
+        client_fps REAL NOT NULL DEFAULT 60,
+        ping_ms INTEGER NOT NULL DEFAULT 0,
+        mem_mb INTEGER NOT NULL DEFAULT 0,
+        session_sec INTEGER NOT NULL DEFAULT 0,
+        tutorial_step INTEGER NOT NULL DEFAULT 0,
+        biome_index INTEGER NOT NULL DEFAULT 1,
+        slingshot_name TEXT DEFAULT '',
+        fertilizer_name TEXT DEFAULT '',
+        fence_level INTEGER NOT NULL DEFAULT 1,
+        recent_errors_json TEXT DEFAULT '[]',
+        breadcrumbs_json TEXT DEFAULT '[]',
+        job_id TEXT DEFAULT '',
+        place_version INTEGER NOT NULL DEFAULT 0,
+        discord_message_id TEXT DEFAULT '',
+        resolved_by TEXT DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_bug_reports_status ON bug_reports(status, created_at);
+
+      CREATE TABLE IF NOT EXISTS softlocks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        username TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        detail TEXT DEFAULT '',
+        device_type TEXT DEFAULT 'Unknown',
+        screen_res TEXT DEFAULT '',
+        session_sec INTEGER NOT NULL DEFAULT 0,
+        last_breadcrumb TEXT DEFAULT '',
+        job_id TEXT DEFAULT '',
+        place_version INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_softlocks_created ON softlocks(created_at);
+
       CREATE TABLE IF NOT EXISTS meta (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
     `);
+    this.#ensureSchemaMigrations();
+  }
+
+  #ensureColumn(table, column, definition) {
+    const cols = this.db.prepare(`PRAGMA table_info(${table})`).all();
+    if (!cols.some((c) => c.name === column)) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  }
+
+  #ensureSchemaMigrations() {
+    this.#ensureColumn("servers", "place_version", "INTEGER NOT NULL DEFAULT 0");
+
+    this.#ensureColumn("live_players", "device_type", "TEXT DEFAULT 'Unknown'");
+    this.#ensureColumn("live_players", "screen_res", "TEXT DEFAULT ''");
+    this.#ensureColumn("live_players", "client_fps", "REAL NOT NULL DEFAULT 60");
+    this.#ensureColumn("live_players", "ping_ms", "INTEGER NOT NULL DEFAULT 0");
+    this.#ensureColumn("live_players", "mem_mb", "INTEGER NOT NULL DEFAULT 0");
+    this.#ensureColumn("live_players", "load_sec", "REAL NOT NULL DEFAULT 0");
+    this.#ensureColumn("live_players", "client_ready", "INTEGER NOT NULL DEFAULT 0");
+    this.#ensureColumn("live_players", "last_breadcrumb", "TEXT DEFAULT 'Joined'");
+
+    this.#ensureColumn("sessions", "device_type", "TEXT DEFAULT 'Unknown'");
+    this.#ensureColumn("sessions", "screen_res", "TEXT DEFAULT ''");
+    this.#ensureColumn("sessions", "client_ready", "INTEGER NOT NULL DEFAULT 0");
+    this.#ensureColumn("sessions", "load_sec", "REAL NOT NULL DEFAULT 0");
+    this.#ensureColumn("sessions", "last_fps", "REAL NOT NULL DEFAULT 60");
+    this.#ensureColumn("sessions", "last_ping_ms", "INTEGER NOT NULL DEFAULT 0");
+    this.#ensureColumn("sessions", "last_breadcrumb", "TEXT DEFAULT 'Joined'");
+    this.#ensureColumn("sessions", "had_error", "INTEGER NOT NULL DEFAULT 0");
+    this.#ensureColumn("sessions", "place_version", "INTEGER NOT NULL DEFAULT 0");
+
+    this.#ensureColumn("players_lifetime", "last_device", "TEXT DEFAULT 'Unknown'");
+    this.#ensureColumn("players_lifetime", "last_screen_res", "TEXT DEFAULT ''");
+
+    this.#ensureColumn("error_logs", "source", "TEXT NOT NULL DEFAULT 'server'");
+    this.#ensureColumn("error_logs", "device_counts_json", "TEXT NOT NULL DEFAULT '{}'");
+    this.#ensureColumn("error_logs", "place_version", "INTEGER NOT NULL DEFAULT 0");
+    this.#ensureColumn("error_logs", "sample_context", "TEXT DEFAULT ''");
   }
 
   getMeta(key, fallback = null) {
@@ -248,14 +332,15 @@ class TelemetryDB {
     const weather = String(payload.weather || "Clear");
     const boostsJson = JSON.stringify(payload.activeBoosts || {});
     const isStudio = payload.isStudio ? 1 : 0;
+    const placeVersion = Number(payload.placeVersion || 0);
     const players = Array.isArray(payload.players) ? payload.players : [];
 
     this.db.exec("BEGIN");
     try {
       this.db
         .prepare(
-          `INSERT INTO servers (job_id, place_id, created_at, last_seen_at, player_count, max_players, fps, weather, active_boosts_json, is_studio, is_active)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+          `INSERT INTO servers (job_id, place_id, created_at, last_seen_at, player_count, max_players, fps, weather, active_boosts_json, is_studio, is_active, place_version)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
            ON CONFLICT(job_id) DO UPDATE SET
              place_id = excluded.place_id,
              last_seen_at = excluded.last_seen_at,
@@ -265,9 +350,10 @@ class TelemetryDB {
              weather = excluded.weather,
              active_boosts_json = excluded.active_boosts_json,
              is_studio = excluded.is_studio,
-             is_active = 1`
+             is_active = 1,
+             place_version = CASE WHEN excluded.place_version > 0 THEN excluded.place_version ELSE servers.place_version END`
         )
-        .run(jobId, placeId, createdAt, t, players.length, maxPlayers, fps, weather, boostsJson, isStudio);
+        .run(jobId, placeId, createdAt, t, players.length, maxPlayers, fps, weather, boostsJson, isStudio, placeVersion);
 
       const prevRows = this.db.prepare("SELECT user_id FROM live_players WHERE job_id = ?").all(jobId);
       const prevSet = new Set(prevRows.map((r) => Number(r.user_id)));
@@ -277,8 +363,9 @@ class TelemetryDB {
         `INSERT INTO live_players (
           job_id, user_id, username, display_name, joined_at, session_sec, lifetime_playtime_sec,
           is_new, throw_level, highest_biome, slingshot_id, slingshot_name, fertilizer_id, fertilizer_name,
-          fence_level, placed_count, income_per_sec, cash, daily_streak, account_age, has_verified_badge, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          fence_level, placed_count, income_per_sec, cash, daily_streak, account_age, has_verified_badge, updated_at,
+          device_type, screen_res, client_fps, ping_ms, mem_mb, load_sec, client_ready, last_breadcrumb
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(job_id, user_id) DO UPDATE SET
           username = excluded.username,
           display_name = excluded.display_name,
@@ -297,17 +384,39 @@ class TelemetryDB {
           daily_streak = excluded.daily_streak,
           account_age = excluded.account_age,
           has_verified_badge = excluded.has_verified_badge,
-          updated_at = excluded.updated_at`
+          updated_at = excluded.updated_at,
+          device_type = CASE WHEN excluded.device_type != 'Unknown' THEN excluded.device_type ELSE live_players.device_type END,
+          screen_res = CASE WHEN excluded.screen_res != '' THEN excluded.screen_res ELSE live_players.screen_res END,
+          client_fps = excluded.client_fps,
+          ping_ms = excluded.ping_ms,
+          mem_mb = excluded.mem_mb,
+          load_sec = CASE WHEN excluded.load_sec > 0 THEN excluded.load_sec ELSE live_players.load_sec END,
+          client_ready = MAX(live_players.client_ready, excluded.client_ready),
+          last_breadcrumb = CASE WHEN excluded.last_breadcrumb != '' THEN excluded.last_breadcrumb ELSE live_players.last_breadcrumb END`
       );
 
       const findOpenSession = this.db.prepare(
         "SELECT id, started_at, duration_sec FROM sessions WHERE job_id = ? AND user_id = ? AND ended_at IS NULL LIMIT 1"
       );
       const insertSession = this.db.prepare(
-        "INSERT INTO sessions (job_id, user_id, username, started_at, duration_sec, is_new, max_biome) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        `INSERT INTO sessions (
+          job_id, user_id, username, started_at, duration_sec, is_new, max_biome,
+          device_type, screen_res, client_ready, load_sec, last_fps, last_ping_ms, last_breadcrumb, place_version
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       const updateSession = this.db.prepare(
-        "UPDATE sessions SET duration_sec = MAX(duration_sec, ?), max_biome = MAX(max_biome, ?) WHERE id = ?"
+        `UPDATE sessions SET
+          duration_sec = MAX(duration_sec, ?),
+          max_biome = MAX(max_biome, ?),
+          device_type = CASE WHEN ? != 'Unknown' THEN ? ELSE device_type END,
+          screen_res = CASE WHEN ? != '' THEN ? ELSE screen_res END,
+          client_ready = MAX(client_ready, ?),
+          load_sec = CASE WHEN ? > 0 THEN ? ELSE load_sec END,
+          last_fps = ?,
+          last_ping_ms = ?,
+          last_breadcrumb = CASE WHEN ? != '' THEN ? ELSE last_breadcrumb END,
+          place_version = CASE WHEN ? > 0 THEN ? ELSE place_version END
+         WHERE id = ?`
       );
 
       const getLifetime = this.db.prepare("SELECT total_playtime_sec FROM players_lifetime WHERE user_id = ?");
@@ -315,8 +424,8 @@ class TelemetryDB {
         `INSERT INTO players_lifetime (
           user_id, username, display_name, first_seen_at, last_seen_at, total_sessions, total_playtime_sec,
           highest_biome, slingshot_id, slingshot_name, fertilizer_id, fertilizer_name, fence_level, throw_level,
-          income_per_sec, daily_streak, redeemed_codes_count, account_age, has_verified_badge
-        ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          income_per_sec, daily_streak, redeemed_codes_count, account_age, has_verified_badge, last_device, last_screen_res
+        ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id) DO UPDATE SET
           username = excluded.username,
           display_name = excluded.display_name,
@@ -333,7 +442,9 @@ class TelemetryDB {
           daily_streak = excluded.daily_streak,
           redeemed_codes_count = MAX(players_lifetime.redeemed_codes_count, excluded.redeemed_codes_count),
           account_age = excluded.account_age,
-          has_verified_badge = excluded.has_verified_badge`
+          has_verified_badge = excluded.has_verified_badge,
+          last_device = CASE WHEN excluded.last_device != 'Unknown' THEN excluded.last_device ELSE players_lifetime.last_device END,
+          last_screen_res = CASE WHEN excluded.last_screen_res != '' THEN excluded.last_screen_res ELSE players_lifetime.last_screen_res END`
       );
 
       for (const p of players) {
@@ -348,6 +459,15 @@ class TelemetryDB {
         const totalLifetime = existingLifetime
           ? Math.max(existingLifetime.total_playtime_sec, reportedLifetime)
           : reportedLifetime;
+
+        const deviceType = String(p.deviceType || "Unknown");
+        const screenRes = String(p.screenRes || "");
+        const clientFps = Number(p.clientFps ?? 60);
+        const pingMs = Math.max(0, Math.floor(Number(p.pingMs || 0)));
+        const memMb = Math.max(0, Math.floor(Number(p.memMb || 0)));
+        const loadSec = Math.max(0, Number(p.loadSec || 0));
+        const clientReady = p.clientReady ? 1 : 0;
+        const lastBreadcrumb = String(p.lastBreadcrumb || "Joined");
 
         upsertLive.run(
           jobId,
@@ -371,12 +491,37 @@ class TelemetryDB {
           Number(p.dailyStreak || 0),
           Number(p.accountAge || 0),
           p.hasVerifiedBadge ? 1 : 0,
-          t
+          t,
+          deviceType,
+          screenRes,
+          clientFps,
+          pingMs,
+          memMb,
+          loadSec,
+          clientReady,
+          lastBreadcrumb
         );
 
         const openSess = findOpenSession.get(jobId, uid);
         if (openSess) {
-          updateSession.run(sessionSec, Number(p.highestBiome || 1), openSess.id);
+          updateSession.run(
+            sessionSec,
+            Number(p.highestBiome || 1),
+            deviceType,
+            deviceType,
+            screenRes,
+            screenRes,
+            clientReady,
+            loadSec,
+            loadSec,
+            clientFps,
+            pingMs,
+            lastBreadcrumb,
+            lastBreadcrumb,
+            placeVersion,
+            placeVersion,
+            openSess.id
+          );
         } else {
           insertSession.run(
             jobId,
@@ -385,7 +530,15 @@ class TelemetryDB {
             joinedAt,
             sessionSec,
             p.isNew ? 1 : 0,
-            Number(p.highestBiome || 1)
+            Number(p.highestBiome || 1),
+            deviceType,
+            screenRes,
+            clientReady,
+            loadSec,
+            clientFps,
+            pingMs,
+            lastBreadcrumb,
+            placeVersion
           );
         }
 
@@ -407,7 +560,9 @@ class TelemetryDB {
           Number(p.dailyStreak || 0),
           Number(p.redeemedCodesCount || 0),
           Number(p.accountAge || 0),
-          p.hasVerifiedBadge ? 1 : 0
+          p.hasVerifiedBadge ? 1 : 0,
+          deviceType,
+          screenRes
         );
       }
 
@@ -506,6 +661,25 @@ class TelemetryDB {
         event: type,
         isReturning,
         totalRobuxSpent: Number(existing?.total_robux_spent || 0),
+        rejoinLoop: (() => {
+          const prevQuick = this.db
+            .prepare(
+              `SELECT duration_sec, device_type, last_breadcrumb, had_error, ended_at
+               FROM sessions
+               WHERE user_id = ? AND ended_at >= ? AND duration_sec <= 90
+               ORDER BY ended_at DESC LIMIT 5`
+            )
+            .all(uid, t - 600);
+          if (prevQuick.length >= 1) {
+            const metaKey = `rejoin_alert_${uid}`;
+            const lastAlert = Number(this.getMeta(metaKey, "0"));
+            if (t - lastAlert >= 300) {
+              this.setMeta(metaKey, t);
+              return { attempts: prevQuick.length + 1, prevSessions: prevQuick };
+            }
+          }
+          return null;
+        })(),
       };
     }
 
@@ -515,19 +689,94 @@ class TelemetryDB {
       const sessionSec = Math.max(0, Math.floor(Number(payload.sessionSec || 0)));
       if (!uid || !jobId) return { event: type };
 
+      const deviceType = String(payload.deviceType || "Unknown");
+      const screenRes = String(payload.screenRes || "");
+      const clientReady = payload.clientReady ? 1 : 0;
+      const loadSec = Math.max(0, Number(payload.loadSec || 0));
+      const lastFps = Number(payload.lastFps ?? 60);
+      const lastPingMs = Math.max(0, Math.floor(Number(payload.lastPingMs || 0)));
+      const lastBreadcrumb = String(payload.lastBreadcrumb || "Joined");
+      const hadError = payload.hadError ? 1 : 0;
+      const placeVersion = Number(payload.placeVersion || 0);
+
       this.db.prepare("DELETE FROM live_players WHERE job_id = ? AND user_id = ?").run(jobId, uid);
-      this.db
+      const upd = this.db
         .prepare(
           `UPDATE sessions
-           SET ended_at = ?, duration_sec = MAX(duration_sec, ?)
+           SET ended_at = ?,
+               duration_sec = MAX(duration_sec, ?),
+               device_type = CASE WHEN ? != 'Unknown' THEN ? ELSE device_type END,
+               screen_res = CASE WHEN ? != '' THEN ? ELSE screen_res END,
+               client_ready = MAX(client_ready, ?),
+               load_sec = CASE WHEN ? > 0 THEN ? ELSE load_sec END,
+               last_fps = ?,
+               last_ping_ms = ?,
+               last_breadcrumb = CASE WHEN ? != '' THEN ? ELSE last_breadcrumb END,
+               had_error = MAX(had_error, ?),
+               place_version = CASE WHEN ? > 0 THEN ? ELSE place_version END
            WHERE job_id = ? AND user_id = ? AND ended_at IS NULL`
         )
-        .run(t, sessionSec, jobId, uid);
+        .run(
+          t,
+          sessionSec,
+          deviceType,
+          deviceType,
+          screenRes,
+          screenRes,
+          clientReady,
+          loadSec,
+          loadSec,
+          lastFps,
+          lastPingMs,
+          lastBreadcrumb,
+          lastBreadcrumb,
+          hadError,
+          placeVersion,
+          placeVersion,
+          jobId,
+          uid
+        );
+
+      if (!upd || upd.changes === 0) {
+        this.db
+          .prepare(
+            `INSERT INTO sessions (
+              job_id, user_id, username, started_at, ended_at, duration_sec, is_new, max_biome,
+              device_type, screen_res, client_ready, load_sec, last_fps, last_ping_ms, last_breadcrumb, had_error, place_version
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            jobId,
+            uid,
+            String(payload.username || "Player"),
+            Math.max(0, t - sessionSec),
+            t,
+            sessionSec,
+            payload.isNew ? 1 : 0,
+            Number(payload.highestBiome || 1),
+            deviceType,
+            screenRes,
+            clientReady,
+            loadSec,
+            lastFps,
+            lastPingMs,
+            lastBreadcrumb,
+            hadError,
+            placeVersion
+          );
+      }
 
       this.db
-        .prepare("UPDATE players_lifetime SET last_seen_at = ?, total_playtime_sec = total_playtime_sec + ? WHERE user_id = ?")
-        .run(t, sessionSec, uid);
-      return { event: type, sessionSec };
+        .prepare(
+          `UPDATE players_lifetime
+           SET last_seen_at = ?,
+               total_playtime_sec = total_playtime_sec + ?,
+               last_device = CASE WHEN ? != 'Unknown' THEN ? ELSE last_device END,
+               last_screen_res = CASE WHEN ? != '' THEN ? ELSE last_screen_res END
+           WHERE user_id = ?`
+        )
+        .run(t, sessionSec, deviceType, deviceType, screenRes, screenRes, uid);
+      return { event: type, sessionSec, isQuickQuit: sessionSec <= 60 };
     }
 
     if (type === "funnel_step") {
@@ -593,32 +842,120 @@ class TelemetryDB {
       return { event: type };
     }
 
-    if (type === "server_error") {
+    if (type === "server_error" || type === "client_error") {
+      const source = type === "client_error" ? "client" : "server";
       const msg = String(payload.message || "Unknown error").slice(0, 500);
       const stack = String(payload.stack || "").slice(0, 1200);
-      const fp = crypto.createHash("sha1").update(msg.replace(/:\d+:/g, ":N:")).digest("hex");
-      const prev = this.db.prepare("SELECT count, last_alerted_at FROM error_logs WHERE fingerprint = ?").get(fp);
+      const fp = crypto.createHash("sha1").update(source + "|" + msg.replace(/:\d+:/g, ":N:")).digest("hex");
+      const prev = this.db.prepare("SELECT count, last_alerted_at, device_counts_json FROM error_logs WHERE fingerprint = ?").get(fp);
       const shouldAlert = !prev || t - prev.last_alerted_at >= 60;
       const alertedAt = shouldAlert ? t : prev.last_alerted_at;
 
+      let counts = {};
+      try {
+        counts = JSON.parse(prev?.device_counts_json || "{}");
+      } catch {
+        counts = {};
+      }
+      const devKey = String(payload.deviceType || (source === "server" ? "Server" : "Unknown"));
+      counts[devKey] = Number(counts[devKey] || 0) + 1;
+      const countsJson = JSON.stringify(counts);
+      const sampleContext = String(payload.sampleContext || "").slice(0, 260);
+      const placeVersion = Number(payload.placeVersion || 0);
+
       this.db
         .prepare(
-          `INSERT INTO error_logs (fingerprint, message, stack, job_id, count, first_seen_at, last_seen_at, last_alerted_at)
-           VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+          `INSERT INTO error_logs (fingerprint, message, stack, job_id, count, first_seen_at, last_seen_at, last_alerted_at, source, device_counts_json, place_version, sample_context)
+           VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(fingerprint) DO UPDATE SET
              count = error_logs.count + 1,
              last_seen_at = excluded.last_seen_at,
              job_id = excluded.job_id,
-             last_alerted_at = excluded.last_alerted_at`
+             last_alerted_at = excluded.last_alerted_at,
+             source = excluded.source,
+             device_counts_json = excluded.device_counts_json,
+             place_version = CASE WHEN excluded.place_version > 0 THEN excluded.place_version ELSE error_logs.place_version END,
+             sample_context = CASE WHEN excluded.sample_context != '' THEN excluded.sample_context ELSE error_logs.sample_context END`
         )
-        .run(fp, msg, stack, String(payload.jobId || ""), t, t, alertedAt);
+        .run(fp, msg, stack, String(payload.jobId || ""), t, t, alertedAt, source, countsJson, placeVersion, sampleContext);
 
       return {
         event: type,
+        source,
         shouldAlert,
         count: prev ? prev.count + 1 : 1,
+        deviceCounts: counts,
         fingerprint: fp,
       };
+    }
+
+    if (type === "bug_report") {
+      const uid = Number(payload.userId || 0);
+      const username = String(payload.username || "Player").slice(0, 64);
+      const category = String(payload.category || "Other").slice(0, 64);
+      const description = String(payload.description || "").slice(0, 400);
+      const info = this.db
+        .prepare(
+          `INSERT INTO bug_reports (
+            user_id, username, category, description, status, device_type, screen_res, client_fps, ping_ms, mem_mb,
+            session_sec, tutorial_step, biome_index, slingshot_name, fertilizer_name, fence_level,
+            recent_errors_json, breadcrumbs_json, job_id, place_version, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          uid,
+          username,
+          category,
+          description,
+          String(payload.deviceType || "Unknown"),
+          String(payload.screenRes || ""),
+          Number(payload.clientFps ?? 60),
+          Math.max(0, Math.floor(Number(payload.pingMs || 0))),
+          Math.max(0, Math.floor(Number(payload.memMb || 0))),
+          Math.max(0, Math.floor(Number(payload.sessionSec || 0))),
+          Number(payload.tutorialStep || 0),
+          Number(payload.biomeIndex || 1),
+          String(payload.slingshotName || ""),
+          String(payload.fertilizerName || ""),
+          Number(payload.fenceLevel || 1),
+          JSON.stringify(Array.isArray(payload.recentErrors) ? payload.recentErrors.slice(0, 5) : []),
+          JSON.stringify(Array.isArray(payload.breadcrumbs) ? payload.breadcrumbs.slice(0, 8) : []),
+          String(payload.jobId || ""),
+          Number(payload.placeVersion || 0),
+          t,
+          t
+        );
+      const id = Number(info.lastInsertRowid);
+      const report = this.getBugReport(id);
+      return { event: type, id, report };
+    }
+
+    if (type === "softlock") {
+      const uid = Number(payload.userId || 0);
+      const kind = String(payload.kind || "Unknown").slice(0, 64);
+      const info = this.db
+        .prepare(
+          `INSERT INTO softlocks (user_id, username, kind, detail, device_type, screen_res, session_sec, last_breadcrumb, job_id, place_version, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          uid,
+          String(payload.username || "Player").slice(0, 64),
+          kind,
+          String(payload.detail || "").slice(0, 300),
+          String(payload.deviceType || "Unknown"),
+          String(payload.screenRes || ""),
+          Math.max(0, Math.floor(Number(payload.sessionSec || 0))),
+          String(payload.lastBreadcrumb || ""),
+          String(payload.jobId || ""),
+          Number(payload.placeVersion || 0),
+          t
+        );
+      const metaKey = `softlock_alert_${uid}_${kind}`;
+      const lastAlert = Number(this.getMeta(metaKey, "0"));
+      const shouldAlert = t - lastAlert >= 120;
+      if (shouldAlert) this.setMeta(metaKey, t);
+      return { event: type, id: Number(info.lastInsertRowid), shouldAlert };
     }
 
     if (type === "server_shutdown") {
@@ -747,7 +1084,7 @@ class TelemetryDB {
     };
   }
 
-  getFunnelStats() {
+  getFunnelStats(deviceFilter = null) {
     const steps = [
       [1, "Player Joined"],
       [2, "First Launch"],
@@ -758,11 +1095,24 @@ class TelemetryDB {
       [7, "Tutorial Completed"],
     ];
     const counts = {};
-    for (const r of this.db.prepare("SELECT step, COUNT(*) AS cnt FROM funnel_events GROUP BY step").all()) {
+    const rows =
+      deviceFilter && deviceFilter !== "All"
+        ? this.db
+            .prepare(
+              `SELECT fe.step, COUNT(*) AS cnt
+               FROM funnel_events fe
+               JOIN players_lifetime pl ON pl.user_id = fe.user_id
+               WHERE pl.last_device = ?
+               GROUP BY fe.step`
+            )
+            .all(deviceFilter)
+        : this.db.prepare("SELECT step, COUNT(*) AS cnt FROM funnel_events GROUP BY step").all();
+    for (const r of rows) {
       counts[Number(r.step)] = Number(r.cnt);
     }
     const base = counts[1] || 0;
     return {
+      deviceFilter: deviceFilter && deviceFilter !== "All" ? deviceFilter : "All",
       base,
       steps: steps.map(([step, name], i) => {
         const count = counts[step] || 0;
@@ -930,10 +1280,180 @@ class TelemetryDB {
     };
   }
 
-  getRecentErrors(limit = 8) {
+  getRecentErrors(limit = 8, sourceFilter = "all") {
+    if (sourceFilter === "client" || sourceFilter === "server") {
+      return this.db
+        .prepare("SELECT * FROM error_logs WHERE source = ? ORDER BY last_seen_at DESC LIMIT ?")
+        .all(sourceFilter, limit);
+    }
     return this.db
       .prepare("SELECT * FROM error_logs ORDER BY last_seen_at DESC LIMIT ?")
       .all(limit);
+  }
+
+  getBugReport(id) {
+    return this.db.prepare("SELECT * FROM bug_reports WHERE id = ?").get(Number(id));
+  }
+
+  getBugReports(statusFilter = "open", limit = 10) {
+    if (statusFilter && statusFilter !== "all") {
+      return this.db
+        .prepare("SELECT * FROM bug_reports WHERE status = ? ORDER BY created_at DESC LIMIT ?")
+        .all(statusFilter, limit);
+    }
+    return this.db.prepare("SELECT * FROM bug_reports ORDER BY created_at DESC LIMIT ?").all(limit);
+  }
+
+  updateBugReportStatus(id, status, actor = "Admin") {
+    const t = nowSec();
+    this.db
+      .prepare("UPDATE bug_reports SET status = ?, resolved_by = ?, updated_at = ? WHERE id = ?")
+      .run(String(status), String(actor), t, Number(id));
+    return this.getBugReport(id);
+  }
+
+  setBugReportMessageId(id, messageId) {
+    this.db
+      .prepare("UPDATE bug_reports SET discord_message_id = ? WHERE id = ?")
+      .run(String(messageId), Number(id));
+  }
+
+  getDeviceStats(windowSec = 86400) {
+    const since = nowSec() - windowSec;
+    const rows = this.db
+      .prepare(
+        `SELECT device_type, duration_sec, client_ready, load_sec, last_fps, last_ping_ms, had_error
+         FROM sessions
+         WHERE started_at >= ?`
+      )
+      .all(since);
+
+    const liveCounts = {};
+    for (const r of this.db.prepare("SELECT device_type, COUNT(*) AS cnt FROM live_players GROUP BY device_type").all()) {
+      liveCounts[r.device_type || "Unknown"] = Number(r.cnt || 0);
+    }
+
+    const groups = new Map();
+    for (const r of rows) {
+      const dev = r.device_type || "Unknown";
+      if (!groups.has(dev)) groups.set(dev, []);
+      groups.get(dev).push(r);
+    }
+    for (const dev of Object.keys(liveCounts)) {
+      if (!groups.has(dev)) groups.set(dev, []);
+    }
+
+    const devices = [];
+    const totalSessions = Math.max(1, rows.length);
+    for (const [deviceType, list] of groups.entries()) {
+      const count = list.length;
+      const durs = list.map((x) => Number(x.duration_sec || 0)).sort((a, b) => a - b);
+      const sumDur = durs.reduce((a, b) => a + b, 0);
+      const quickCount = list.filter((x) => Number(x.duration_sec || 0) <= 60).length;
+      const stay5mCount = list.filter((x) => Number(x.duration_sec || 0) >= 300).length;
+      const loaded = list.filter((x) => Number(x.client_ready || 0) === 1 && Number(x.load_sec || 0) > 0);
+      const neverLoadedCount = list.filter((x) => Number(x.client_ready || 0) === 0).length;
+      const errCount = list.filter((x) => Number(x.had_error || 0) === 1).length;
+      const avgLoadSec = loaded.length > 0 ? Number((loaded.reduce((a, b) => a + Number(b.load_sec), 0) / loaded.length).toFixed(1)) : 0;
+      const avgFps = count > 0 ? Math.round(list.reduce((a, b) => a + Number(b.last_fps || 60), 0) / count) : 0;
+      const avgPing = count > 0 ? Math.round(list.reduce((a, b) => a + Number(b.last_ping_ms || 0), 0) / count) : 0;
+
+      devices.push({
+        deviceType,
+        liveCount: liveCounts[deviceType] || 0,
+        sessions: count,
+        sharePct: rows.length > 0 ? Math.round((count / totalSessions) * 100) : 0,
+        avgSec: count > 0 ? Math.round(sumDur / count) : 0,
+        medianSec: Math.round(median(durs)),
+        quickQuitPct: count > 0 ? Math.round((quickCount / count) * 100) : 0,
+        pct5m: count > 0 ? Math.round((stay5mCount / count) * 100) : 0,
+        avgLoadSec,
+        neverLoadedPct: count > 0 ? Math.round((neverLoadedCount / count) * 100) : 0,
+        avgFps,
+        avgPing,
+        errorSessionPct: count > 0 ? Math.round((errCount / count) * 100) : 0,
+      });
+    }
+    devices.sort((a, b) => b.sessions - a.sessions || b.liveCount - a.liveCount);
+    return { windowSec, totalSessions: rows.length, devices };
+  }
+
+  getQuickQuitAutopsy(windowSec = 86400) {
+    const since = nowSec() - windowSec;
+    const allRows = this.db
+      .prepare(
+        `SELECT user_id, username, duration_sec, device_type, client_ready, load_sec, last_fps, last_ping_ms, last_breadcrumb, had_error, place_version, started_at
+         FROM sessions
+         WHERE started_at >= ? AND ended_at IS NOT NULL`
+      )
+      .all(since);
+
+    const quickRows = allRows.filter((r) => Number(r.duration_sec || 0) <= 60);
+    const totalSessions = allRows.length;
+    const quickQuits = quickRows.length;
+    const quickQuitPct = totalSessions > 0 ? Math.round((quickQuits / totalSessions) * 100) : 0;
+
+    const byDevice = {};
+    const byBreadcrumb = {};
+    let neverLoadedCount = 0;
+    let hadErrorCount = 0;
+    let lowFpsCount = 0;
+    let highPingCount = 0;
+
+    for (const r of quickRows) {
+      const dev = r.device_type || "Unknown";
+      byDevice[dev] = (byDevice[dev] || 0) + 1;
+      const bc = r.last_breadcrumb || "Unknown";
+      byBreadcrumb[bc] = (byBreadcrumb[bc] || 0) + 1;
+      if (Number(r.client_ready || 0) === 0) neverLoadedCount += 1;
+      if (Number(r.had_error || 0) === 1) hadErrorCount += 1;
+      if (Number(r.last_fps || 60) < 20) lowFpsCount += 1;
+      if (Number(r.last_ping_ms || 0) > 450) highPingCount += 1;
+    }
+
+    const rejoinLoopers = this.db
+      .prepare(
+        `SELECT user_id, username, COUNT(*) AS quits, MAX(device_type) AS device_type, MAX(last_breadcrumb) AS last_breadcrumb, MAX(had_error) AS had_error
+         FROM sessions
+         WHERE started_at >= ? AND ended_at IS NOT NULL AND duration_sec <= 90
+         GROUP BY user_id
+         HAVING COUNT(*) >= 2
+         ORDER BY quits DESC
+         LIMIT 8`
+      )
+      .all(since);
+
+    const byVersion = this.db
+      .prepare(
+        `SELECT place_version,
+                COUNT(*) AS total,
+                SUM(CASE WHEN duration_sec <= 60 THEN 1 ELSE 0 END) AS quick
+         FROM sessions
+         WHERE started_at >= ? AND ended_at IS NOT NULL AND place_version > 0
+         GROUP BY place_version
+         ORDER BY place_version DESC
+         LIMIT 4`
+      )
+      .all(since);
+
+    const recentSoftlocks = this.db
+      .prepare("SELECT kind, COUNT(*) AS cnt FROM softlocks WHERE created_at >= ? GROUP BY kind ORDER BY cnt DESC LIMIT 5")
+      .all(since);
+
+    return {
+      totalSessions,
+      quickQuits,
+      quickQuitPct,
+      byDevice,
+      byBreadcrumb,
+      neverLoadedCount,
+      hadErrorCount,
+      lowFpsCount,
+      highPingCount,
+      rejoinLoopers,
+      byVersion,
+      recentSoftlocks,
+    };
   }
 
   getExecutiveStats() {
@@ -945,6 +1465,19 @@ class TelemetryDB {
     const revenue = this.getRevenueStats();
     const recentErrors = Number(
       this.db.prepare("SELECT COALESCE(SUM(count), 0) AS c FROM error_logs WHERE last_seen_at >= ?").get(nowSec() - 86400)?.c || 0
+    );
+    const clientErrors24h = Number(
+      this.db.prepare("SELECT COALESCE(SUM(count), 0) AS c FROM error_logs WHERE source = 'client' AND last_seen_at >= ?").get(nowSec() - 86400)?.c || 0
+    );
+    const serverErrors24h = Number(
+      this.db.prepare("SELECT COALESCE(SUM(count), 0) AS c FROM error_logs WHERE source = 'server' AND last_seen_at >= ?").get(nowSec() - 86400)?.c || 0
+    );
+    const openBugsCount = Number(
+      this.db.prepare("SELECT COUNT(*) AS c FROM bug_reports WHERE status = 'open'").get()?.c || 0
+    );
+    const autopsy = this.getQuickQuitAutopsy(86400);
+    const latestPlaceVersion = Number(
+      this.db.prepare("SELECT MAX(place_version) AS v FROM servers WHERE is_active = 1").get()?.v || 0
     );
 
     const ccu = Math.max(telemetryCcu, Number(growth?.latest?.playing || 0));
@@ -988,6 +1521,11 @@ class TelemetryDB {
       retention,
       revenue,
       recentErrors,
+      clientErrors24h,
+      serverErrors24h,
+      openBugsCount,
+      quickQuitPct24h: autopsy.quickQuitPct,
+      latestPlaceVersion,
       verdict,
     };
   }

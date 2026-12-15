@@ -29,6 +29,23 @@ function bar(pct, len = 10) {
   return "█".repeat(filled) + "░".repeat(len - filled);
 }
 
+function deviceBadge(dev) {
+  switch (String(dev || "Unknown")) {
+    case "Phone":
+      return "📱 Phone";
+    case "Tablet":
+      return "📟 Tablet";
+    case "PC":
+      return "💻 PC";
+    case "Console":
+      return "🎮 Console";
+    case "VR":
+      return "🥽 VR";
+    default:
+      return "❓ Unknown";
+  }
+}
+
 function buildExecutiveEmbed(stats, isDashboard = false) {
   const g = stats.growth;
   const h24 = stats.health.h24;
@@ -99,16 +116,18 @@ function buildExecutiveEmbed(stats, isDashboard = false) {
         inline: true,
       },
       {
-        name: "🛡️ Stability",
+        name: "🛡️ Stability & Diagnostics",
         value: [
-          `**Server Errors (24h):** \`${fmtInt(stats.recentErrors)}\``,
-          `**Place ID:** \`82842620795855\``,
-          `**Updated:** <t:${Math.floor(Date.now() / 1000)}:R>`,
+          `**Errors (24h):** \`${fmtInt(stats.recentErrors)}\` (Cli: \`${fmtInt(stats.clientErrors24h || 0)}\` | Srv: \`${fmtInt(
+            stats.serverErrors24h || 0
+          )}\`)`,
+          `**<60s Quits (24h):** \`${stats.quickQuitPct24h ?? 0}%\` | **Open Bugs:** \`${fmtInt(stats.openBugsCount || 0)}\``,
+          `**Place Ver:** \`v${stats.latestPlaceVersion || "?"}\` • <t:${Math.floor(Date.now() / 1000)}:R>`,
         ].join("\n"),
         inline: true,
       }
     )
-    .setFooter({ text: isDashboard ? "Auto-updates every 45 seconds • Use /servers to inspect players" : "Use /servers, /health, /funnel, /retention, /revenue for deep dives" })
+    .setFooter({ text: isDashboard ? "Auto-updates every 45 seconds • /servers /devices /quits /bugs" : "Use /devices, /quits, /bugs, /servers, /funnel for deep dives" })
     .setTimestamp();
 }
 
@@ -127,7 +146,8 @@ function buildServersOverviewEmbed(servers) {
   const lines = servers.slice(0, 15).map((s, idx) => {
     const shortId = s.job_id.slice(0, 8);
     const studioTag = s.is_studio ? " `[STUDIO]`" : "";
-    return `**#${idx + 1}** \`${shortId}\`${studioTag} — **${s.live_count}/${s.max_players}** players • Created <t:${s.created_at}:R> • FPS \`${Math.round(
+    const verTag = s.place_version ? ` \`v${s.place_version}\`` : "";
+    return `**#${idx + 1}** \`${shortId}\`${verTag}${studioTag} — **${s.live_count}/${s.max_players}** players • Created <t:${s.created_at}:R> • FPS \`${Math.round(
       s.fps
     )}\` • ☁️ ${s.weather}`;
   });
@@ -149,14 +169,18 @@ function buildServerDetailEmbed(detail) {
   const rosterLines =
     players.length === 0
       ? ["*(Server has 0 players right now)*"]
-      : players.slice(0, 20).map((p, idx) => {
+      : players.slice(0, 15).map((p, idx) => {
           const tag = p.is_new ? "🆕" : "🔁";
           const verified = p.has_verified_badge ? "☑️" : "";
-          return `**${idx + 1}. ${tag} @${p.username}**${verified} — Session: \`${fmtDur(p.session_sec)}\` (Total: \`${fmtDur(
+          const dev = deviceBadge(p.device_type);
+          const res = p.screen_res ? ` \`${p.screen_res}\`` : "";
+          const fpsStr = p.client_fps ? `FPS \`${Math.round(p.client_fps)}\`` : "";
+          const pingStr = p.ping_ms ? `Ping \`${Math.round(p.ping_ms)}ms\`` : "";
+          const perf = [fpsStr, pingStr].filter(Boolean).join(" • ");
+          const bc = p.last_breadcrumb ? ` • Step: \`${p.last_breadcrumb}\`` : "";
+          return `**${idx + 1}. ${tag} @${p.username}**${verified} (${dev}${res}) — \`${fmtDur(p.session_sec)}\` (Total: \`${fmtDur(
             p.lifetime_playtime_sec
-          )}\`)\n   ↳ Biome **#${p.highest_biome}** • \`${p.slingshot_name}\` + \`${p.fertilizer_name}\` • Fence Lv.**${
-            p.fence_level
-          }** • \`$${fmtShort(p.income_per_sec)}/s\``;
+          )}\`)\n   ↳ Biome **#${p.highest_biome}** • \`${p.slingshot_name}\` • \`$${fmtShort(p.income_per_sec)}/s\`${perf ? ` • ${perf}` : ""}${bc}`;
         });
 
   return new EmbedBuilder()
@@ -186,9 +210,16 @@ function buildServerDetailEmbed(detail) {
 function buildPlayerEmbed(profile) {
   const lt = profile.lifetime;
   const live = profile.live;
+  const devStr = live
+    ? `${deviceBadge(live.device_type)}${live.screen_res ? ` (${live.screen_res})` : ""}`
+    : `${deviceBadge(lt.last_device)}${lt.last_screen_res ? ` (${lt.last_screen_res})` : ""}`;
   const statusLine = live
-    ? `🟢 **ONLINE** in \`${live.job_id.slice(0, 8)}\` (Session: \`${fmtDur(live.session_sec)}\`)`
-    : `⚫ **OFFLINE** (Last seen <t:${lt.last_seen_at}:R>)`;
+    ? `🟢 **ONLINE** in \`${live.job_id.slice(0, 8)}\` (Session: \`${fmtDur(live.session_sec)}\`) • ${devStr}`
+    : `⚫ **OFFLINE** (Last seen <t:${lt.last_seen_at}:R>) • Last Device: ${devStr}`;
+
+  const extraPerf = live
+    ? `\n**FPS / Ping:** \`${Math.round(live.client_fps || 60)}\` / \`${Math.round(live.ping_ms || 0)}ms\`\n**Last Action:** \`${live.last_breadcrumb || "Joined"}\``
+    : "";
 
   return new EmbedBuilder()
     .setTitle(`👤 ${lt.display_name} (@${lt.username})`)
@@ -202,7 +233,7 @@ function buildPlayerEmbed(profile) {
           `**Sessions:** \`${fmtInt(lt.total_sessions)}\``,
           `**First Joined:** <t:${lt.first_seen_at}:R>`,
           `**Account Age:** \`${fmtInt(lt.account_age)} days\``,
-        ].join("\n"),
+        ].join("\n") + extraPerf,
         inline: true,
       },
       {
@@ -249,7 +280,8 @@ function buildHealthEmbed(health) {
     .setTimestamp();
 }
 
-function buildFunnelEmbed(funnel) {
+function buildFunnelEmbed(funnel, deviceFilter = "All") {
+  const filterTag = deviceFilter && deviceFilter !== "All" ? ` (${deviceBadge(deviceFilter)})` : "";
   const lines = funnel.steps.map(
     (s) =>
       `**${s.step}. ${s.name}**\n\`${bar(s.pctOfJoined, 12)}\` **${s.pctOfJoined}%** (${fmtInt(
@@ -257,10 +289,10 @@ function buildFunnelEmbed(funnel) {
       )} players • step conv: \`${s.stepConversionPct}%\`)`
   );
   return new EmbedBuilder()
-    .setTitle("🧭 First-5-Minute Onboarding Funnel")
+    .setTitle(`🧭 First-5-Minute Onboarding Funnel${filterTag}`)
     .setColor(0xf77f00)
     .setDescription(lines.join("\n\n"))
-    .setFooter({ text: `Total tracked starters: ${fmtInt(funnel.base)}` })
+    .setFooter({ text: `Total tracked starters${filterTag}: ${fmtInt(funnel.base)}` })
     .setTimestamp();
 }
 
@@ -373,21 +405,254 @@ function buildGrowthEmbed(growth) {
     .setTimestamp();
 }
 
-function buildErrorsEmbed(errors) {
+function fmtDeviceCounts(countsJson) {
+  let counts = {};
+  try {
+    counts = typeof countsJson === "string" ? JSON.parse(countsJson || "{}") : countsJson || {};
+  } catch {
+    counts = {};
+  }
+  const entries = Object.entries(counts).sort((a, b) => Number(b[1]) - Number(a[1]));
+  if (entries.length === 0) return "";
+  return entries.map(([dev, c]) => `${deviceBadge(dev)}: \`${c}x\``).join(" | ");
+}
+
+function buildErrorsEmbed(errors, sourceFilter = "all") {
+  const tag = sourceFilter === "client" ? " (Client Only)" : sourceFilter === "server" ? " (Server Only)" : "";
   if (!errors || errors.length === 0) {
     return new EmbedBuilder()
-      .setTitle("🐛 Server Script Errors")
+      .setTitle(`🐛 Script Errors${tag}`)
       .setColor(0x3bd16f)
-      .setDescription("Zero server errors logged!")
+      .setDescription("Zero script errors logged!")
       .setTimestamp();
   }
-  const lines = errors.map(
-    (e, idx) => `**#${idx + 1}** (\`${e.count}x\` • last <t:${e.last_seen_at}:R>)\n\`\`\`${e.message.slice(0, 180)}\`\`\``
-  );
+  const lines = errors.map((e, idx) => {
+    const srcTag = e.source === "client" ? "`[CLIENT]`" : "`[SERVER]`";
+    const devStr = fmtDeviceCounts(e.device_counts_json);
+    const verStr = e.place_version ? ` • \`v${e.place_version}\`` : "";
+    const ctxStr = e.sample_context ? `\n   ↳ ${e.sample_context}` : "";
+    return `**#${idx + 1}** ${srcTag} (\`${e.count}x\` • last <t:${e.last_seen_at}:R>${verStr})${devStr ? ` • ${devStr}` : ""}\n\`\`\`${String(
+      e.message || ""
+    ).slice(0, 180)}\`\`\`${ctxStr}`;
+  });
   return new EmbedBuilder()
-    .setTitle(`🐛 Recent Server Errors (${errors.length} unique)`)
+    .setTitle(`🐛 Recent Script Errors${tag} (${errors.length} unique)`)
     .setColor(0xe63946)
     .setDescription(lines.join("\n").slice(0, 4000))
+    .setTimestamp();
+}
+
+function buildDevicesEmbed(stats) {
+  if (!stats || !stats.devices || stats.devices.length === 0) {
+    return new EmbedBuilder()
+      .setTitle("📱 Device & Platform Breakdown (24h)")
+      .setColor(0x00b4d8)
+      .setDescription("Waiting for player sessions to report device telemetry...")
+      .setTimestamp();
+  }
+  const fields = stats.devices.slice(0, 6).map((d) => ({
+    name: `${deviceBadge(d.deviceType)} — ${d.sessions} sessions (${d.sharePct}% share • ${d.liveCount} live)`,
+    value: [
+      `Avg: \`${fmtDur(d.avgSec)}\` • Med: \`${fmtDur(d.medianSec)}\` • **<60s Quit:** \`${d.quickQuitPct}%\` • **5m+:** \`${d.pct5m}%\``,
+      `Avg Load: \`${d.avgLoadSec}s\` • **Never Loaded:** \`${d.neverLoadedPct}%\` • Error Rate: \`${d.errorSessionPct}%\``,
+      `Avg FPS: \`${d.avgFps}\` • Avg Ping: \`${d.avgPing}ms\``,
+    ].join("\n"),
+    inline: false,
+  }));
+
+  return new EmbedBuilder()
+    .setTitle(`📱 Device & Platform Breakdown (Last 24h • ${fmtInt(stats.totalSessions)} sessions)`)
+    .setColor(0x00b4d8)
+    .setDescription("Compare `<60s` quit rates, load failures, and FPS across Phones, Tablets, PC, and Consoles.")
+    .addFields(fields)
+    .setTimestamp();
+}
+
+function buildQuickQuitsEmbed(autopsy) {
+  const devLines = Object.entries(autopsy.byDevice || {})
+    .sort((a, b) => b[1] - a[1])
+    .map(([dev, c]) => `${deviceBadge(dev)}: \`${c}\``)
+    .join(" • ") || "None";
+
+  const bcLines = Object.entries(autopsy.byBreadcrumb || {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([bc, c]) => `• \`${bc}\`: **${c}** quits`)
+    .join("\n") || "No quick-quits recorded yet.";
+
+  const loopLines =
+    autopsy.rejoinLoopers && autopsy.rejoinLoopers.length > 0
+      ? autopsy.rejoinLoopers
+          .slice(0, 5)
+          .map(
+            (r) =>
+              `• **@${r.username}** (${deviceBadge(r.device_type)}) — **${r.quits}x** quits • Last: \`${r.last_breadcrumb || "?"}\`${
+                r.had_error ? " 🚨" : ""
+              }`
+          )
+          .join("\n")
+      : "No repeat rejoin-loopers in last 24h.";
+
+  const verLines =
+    autopsy.byVersion && autopsy.byVersion.length > 0
+      ? autopsy.byVersion
+          .map((v) => {
+            const pct = v.total > 0 ? Math.round((v.quick / v.total) * 100) : 0;
+            return `• \`v${v.place_version}\`: **${pct}%** quick-quit (${v.quick}/${v.total})`;
+          })
+          .join("\n")
+      : "No versioned sessions yet.";
+
+  const softlockLines =
+    autopsy.recentSoftlocks && autopsy.recentSoftlocks.length > 0
+      ? autopsy.recentSoftlocks.map((s) => `• \`${s.kind}\`: **${s.cnt}x**`).join("\n")
+      : "Zero softlocks detected.";
+
+  return new EmbedBuilder()
+    .setTitle(`⚡ <60s Quick-Quit & Rejoin Autopsy (Last 24h)`)
+    .setColor(0xf72585)
+    .setDescription(
+      `**${fmtInt(autopsy.quickQuits)} / ${fmtInt(autopsy.totalSessions)}** ended sessions left in under 60s (**${autopsy.quickQuitPct}%**)`
+    )
+    .addFields(
+      {
+        name: "Quick-Quits by Device",
+        value: devLines,
+        inline: false,
+      },
+      {
+        name: "Failure Signals Among <60s Quits",
+        value: [
+          `Never Finished Loading: \`${autopsy.neverLoadedCount}\``,
+          `Hit Client/Server Error: \`${autopsy.hadErrorCount}\``,
+          `Low FPS (<20): \`${autopsy.lowFpsCount}\` | High Ping (>450ms): \`${autopsy.highPingCount}\``,
+        ].join("\n"),
+        inline: false,
+      },
+      { name: "Last Action Before Quitting", value: bcLines, inline: true },
+      { name: "Silent Softlocks (24h)", value: softlockLines, inline: true },
+      { name: "🚨 Repeat Rejoin-Loopers (<90s x2+)", value: loopLines, inline: false },
+      { name: "By PlaceVersion", value: verLines, inline: false }
+    )
+    .setTimestamp();
+}
+
+function bugStatusStyle(status) {
+  switch (status) {
+    case "investigating":
+      return { label: "🟡 INVESTIGATING", color: 0xffbe0b };
+    case "fixed":
+      return { label: "🟢 FIXED", color: 0x3bd16f };
+    case "wontfix":
+      return { label: "⚫ WON'T FIX", color: 0x6c757d };
+    default:
+      return { label: "🔴 OPEN", color: 0xe63946 };
+  }
+}
+
+function buildBugTicketEmbed(r) {
+  const st = bugStatusStyle(r.status);
+  let errs = [];
+  let crumbs = [];
+  try {
+    errs = JSON.parse(r.recent_errors_json || "[]");
+  } catch {
+    errs = [];
+  }
+  try {
+    crumbs = JSON.parse(r.breadcrumbs_json || "[]");
+  } catch {
+    crumbs = [];
+  }
+
+  const errBlock = errs.length > 0 ? `\`\`\`\n${errs.slice(0, 3).join("\n").slice(0, 500)}\n\`\`\`` : "*None recorded*";
+  const crumbStr = crumbs.length > 0 ? crumbs.map((c) => `\`${c}\``).join(" → ") : "*None*";
+
+  return new EmbedBuilder()
+    .setTitle(`🐞 Bug Report #${r.id} • ${r.category} [${st.label}]`)
+    .setColor(st.color)
+    .setDescription(r.description ? `> ${r.description}` : "*(No description typed by player)*")
+    .addFields(
+      {
+        name: "Player & Device",
+        value: [
+          `**Player:** @${r.username} (\`${r.user_id}\`)`,
+          `**Device:** ${deviceBadge(r.device_type)} ${r.screen_res ? `\`${r.screen_res}\`` : ""}`,
+          `**Perf:** FPS \`${Math.round(r.client_fps || 60)}\` | Ping \`${r.ping_ms || 0}ms\` | Mem \`${r.mem_mb || 0}MB\``,
+        ].join("\n"),
+        inline: true,
+      },
+      {
+        name: "Game Context",
+        value: [
+          `**Session:** \`${fmtDur(r.session_sec)}\` | **Tutorial:** \`Step ${r.tutorial_step}/7\``,
+          `**Biome:** \`#${r.biome_index}\` | **Fence:** \`Lv.${r.fence_level}\``,
+          `**Gear:** \`${r.slingshot_name || "?"}\` + \`${r.fertilizer_name || "?"}\``,
+        ].join("\n"),
+        inline: true,
+      },
+      { name: "Recent Breadcrumbs", value: crumbStr.slice(0, 1024), inline: false },
+      { name: "Last Client Errors", value: errBlock, inline: false }
+    )
+    .setFooter({
+      text: `Server ${String(r.job_id || "").slice(0, 10)} • v${r.place_version || "?"}${r.resolved_by ? ` • Updated by ${r.resolved_by}` : ""}`,
+    })
+    .setTimestamp(r.created_at * 1000);
+}
+
+function buildBugsListEmbed(bugs, statusFilter = "open") {
+  if (!bugs || bugs.length === 0) {
+    return new EmbedBuilder()
+      .setTitle(`🐞 Player Bug Reports (${statusFilter})`)
+      .setColor(0x3bd16f)
+      .setDescription(`No bug reports with status \`${statusFilter}\`.`)
+      .setTimestamp();
+  }
+  const lines = bugs.map((b) => {
+    const st = bugStatusStyle(b.status);
+    const desc = b.description ? ` — "${b.description.slice(0, 80)}"` : "";
+    return `**#${b.id}** ${st.label} **${b.category}** by @${b.username} (${deviceBadge(b.device_type)}) <t:${b.created_at}:R>${desc}`;
+  });
+  return new EmbedBuilder()
+    .setTitle(`🐞 Player Bug Reports (${statusFilter} • ${bugs.length})`)
+    .setColor(0xf77f00)
+    .setDescription(lines.join("\n\n").slice(0, 4000))
+    .setTimestamp();
+}
+
+function buildRejoinLoopEmbed(payload, rejoinLoop) {
+  const prevLines = (rejoinLoop.prevSessions || [])
+    .slice(0, 4)
+    .map(
+      (s, i) =>
+        `${i + 1}. Left after \`${fmtDur(s.duration_sec)}\` (${deviceBadge(s.device_type)}) • Last: \`${s.last_breadcrumb || "?"}\`${
+          s.had_error ? " 🚨" : ""
+        }`
+    )
+    .join("\n");
+
+  return new EmbedBuilder()
+    .setTitle(`🚨 Rejoin-Loop Alert: @${payload.username} (${rejoinLoop.attempts} attempts in 10m)`)
+    .setColor(0xf72585)
+    .setDescription("Player keeps quitting under 90s and rejoining — possible mobile crash, load freeze, or softlock!")
+    .addFields(
+      { name: "Server", value: `\`${String(payload.jobId || "").slice(0, 12)}\` (v${payload.placeVersion || "?"})`, inline: true },
+      { name: "Account Age", value: `\`${fmtInt(payload.accountAge || 0)} days\``, inline: true },
+      { name: "Previous Quick-Quit Sessions", value: prevLines || "N/A", inline: false }
+    )
+    .setTimestamp();
+}
+
+function buildSoftlockEmbed(payload) {
+  return new EmbedBuilder()
+    .setTitle(`⚠️ Silent Softlock Detected: ${payload.kind || "Unknown"}`)
+    .setColor(0xffbe0b)
+    .setDescription(`**@${payload.username}** (${deviceBadge(payload.deviceType)} ${payload.screenRes || ""}) hit a silent softlock!`)
+    .addFields(
+      { name: "Detail", value: `\`${String(payload.detail || "None").slice(0, 250)}\``, inline: false },
+      { name: "Session / Step", value: `\`${fmtDur(payload.sessionSec)}\` • Last: \`${payload.lastBreadcrumb || "?"}\``, inline: true },
+      { name: "Server", value: `\`${String(payload.jobId || "").slice(0, 10)}\` (v${payload.placeVersion || "?"})`, inline: true }
+    )
     .setTimestamp();
 }
 
@@ -395,6 +660,8 @@ module.exports = {
   fmtInt,
   fmtShort,
   fmtDur,
+  deviceBadge,
+  fmtDeviceCounts,
   buildExecutiveEmbed,
   buildServersOverviewEmbed,
   buildServerDetailEmbed,
@@ -406,4 +673,10 @@ module.exports = {
   buildProgressionEmbed,
   buildGrowthEmbed,
   buildErrorsEmbed,
+  buildDevicesEmbed,
+  buildQuickQuitsEmbed,
+  buildBugTicketEmbed,
+  buildBugsListEmbed,
+  buildRejoinLoopEmbed,
+  buildSoftlockEmbed,
 };

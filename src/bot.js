@@ -116,7 +116,8 @@ class DiscordBot {
     }
 
     if (name === "funnel") {
-      return interaction.reply({ embeds: [embeds.buildFunnelEmbed(this.db.getFunnelStats())] });
+      const device = interaction.options.getString("device") || "All";
+      return interaction.reply({ embeds: [embeds.buildFunnelEmbed(this.db.getFunnelStats(device), device)] });
     }
 
     if (name === "retention") {
@@ -138,7 +139,21 @@ class DiscordBot {
     }
 
     if (name === "errors") {
-      return interaction.reply({ embeds: [embeds.buildErrorsEmbed(this.db.getRecentErrors(8))] });
+      const source = interaction.options.getString("source") || "all";
+      return interaction.reply({ embeds: [embeds.buildErrorsEmbed(this.db.getRecentErrors(8, source), source)] });
+    }
+
+    if (name === "devices") {
+      return interaction.reply({ embeds: [embeds.buildDevicesEmbed(this.db.getDeviceStats(86400))] });
+    }
+
+    if (name === "quits") {
+      return interaction.reply({ embeds: [embeds.buildQuickQuitsEmbed(this.db.getQuickQuitAutopsy(86400))] });
+    }
+
+    if (name === "bugs") {
+      const status = interaction.options.getString("status") || "open";
+      return interaction.reply({ embeds: [embeds.buildBugsListEmbed(this.db.getBugReports(status, 10), status)] });
     }
 
     // Admin Live-Ops commands
@@ -232,6 +247,26 @@ class DiscordBot {
     }
   }
 
+  #buildBugActionRow(bugId, currentStatus = "open") {
+    return new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`bug_status:${bugId}:investigating`)
+        .setLabel("Investigating")
+        .setStyle(ButtonStyle.Primary)
+        .setDisabled(currentStatus === "investigating"),
+      new ButtonBuilder()
+        .setCustomId(`bug_status:${bugId}:fixed`)
+        .setLabel("Fixed")
+        .setStyle(ButtonStyle.Success)
+        .setDisabled(currentStatus === "fixed"),
+      new ButtonBuilder()
+        .setCustomId(`bug_status:${bugId}:wontfix`)
+        .setLabel("Won't Fix")
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(currentStatus === "wontfix")
+    );
+  }
+
   async #handleButton(interaction) {
     if (interaction.customId === "servers_refresh") {
       const servers = this.db.getActiveServers();
@@ -240,20 +275,38 @@ class DiscordBot {
         components: this.#buildServerComponents(servers),
       });
     }
+
+    if (interaction.customId.startsWith("bug_status:")) {
+      if (!this.#isAdmin(interaction)) {
+        return interaction.reply({ content: "You need Manage Server or the configured Admin role to update bug tickets.", ephemeral: true });
+      }
+      const [, rawId, nextStatus] = interaction.customId.split(":");
+      const updated = this.db.updateBugReportStatus(Number(rawId), nextStatus, interaction.user.tag);
+      if (!updated) {
+        return interaction.reply({ content: `Bug report #${rawId} not found.`, ephemeral: true });
+      }
+      return interaction.update({
+        embeds: [embeds.buildBugTicketEmbed(updated)],
+        components: [this.#buildBugActionRow(updated.id, updated.status)],
+      });
+    }
   }
 
-  async #sendToChannel(kind, embed) {
-    if (!this.ready) return;
+  async #sendToChannel(kind, embed, components = null) {
+    if (!this.ready) return null;
     const chanId = this.config.resolveChannel(kind);
-    if (!chanId) return;
+    if (!chanId) return null;
     try {
       const ch = await this.client.channels.fetch(chanId);
       if (ch && ch.isTextBased()) {
-        await ch.send({ embeds: [embed] });
+        const msgOpts = { embeds: [embed] };
+        if (components) msgOpts.components = components;
+        return await ch.send(msgOpts);
       }
     } catch (err) {
       console.warn(`[Discord] Failed sending to ${kind} (${chanId}):`, err.message);
     }
+    return null;
   }
 
   async handleTelemetryEvent(type, payload, result) {
@@ -286,15 +339,37 @@ class DiscordBot {
         )
         .setTimestamp();
       await this.#sendToChannel("pulls", embed);
-    } else if (type === "server_error" && result?.shouldAlert) {
+    } else if ((type === "server_error" || type === "client_error") && result?.shouldAlert) {
+      const isClient = type === "client_error";
+      const devStr = embeds.fmtDeviceCounts(result.deviceCounts);
       const embed = new EmbedBuilder()
-        .setTitle(`🚨 Live Server Error (${result.count}x)`)
-        .setColor(0xe63946)
+        .setTitle(`🚨 ${isClient ? "[CLIENT]" : "[SERVER]"} Script Error (${result.count}x)`)
+        .setColor(isClient ? 0xf77f00 : 0xe63946)
         .setDescription(`\`\`\`\n${String(payload.message || "").slice(0, 800)}\n\`\`\``)
-        .addFields({ name: "Server", value: `\`${String(payload.jobId || "").slice(0, 12)}\``, inline: true })
+        .addFields(
+          { name: "Server", value: `\`${String(payload.jobId || "").slice(0, 12)}\` (v${payload.placeVersion || "?"})`, inline: true },
+          { name: "Devices", value: devStr || "Unknown", inline: true }
+        )
         .setTimestamp();
+      if (payload.sampleContext) {
+        embed.addFields({ name: "Context", value: String(payload.sampleContext).slice(0, 250), inline: false });
+      }
       await this.#sendToChannel("bugs", embed);
+    } else if (type === "bug_report" && result?.report) {
+      const sent = await this.#sendToChannel(
+        "bugs",
+        embeds.buildBugTicketEmbed(result.report),
+        [this.#buildBugActionRow(result.report.id, result.report.status)]
+      );
+      if (sent && sent.id) {
+        this.db.setBugReportMessageId(result.report.id, sent.id);
+      }
+    } else if (type === "softlock" && result?.shouldAlert) {
+      await this.#sendToChannel("bugs", embeds.buildSoftlockEmbed(payload));
     } else if (type === "player_join") {
+      if (result?.rejoinLoop) {
+        await this.#sendToChannel("bugs", embeds.buildRejoinLoopEmbed(payload, result.rejoinLoop));
+      }
       const isVip = payload.hasVerifiedBadge || (result?.totalRobuxSpent || 0) >= this.config.vipRobuxThreshold;
       if (isVip) {
         const embed = new EmbedBuilder()
@@ -320,12 +395,14 @@ class DiscordBot {
         await this.#sendToChannel("serverLogs", logEmbed);
       }
     } else if (type === "player_leave" && this.config.channels.serverLogs) {
+      const dev = embeds.deviceBadge(payload.deviceType);
+      const bc = payload.lastBreadcrumb ? ` • Last: \`${payload.lastBreadcrumb}\`` : "";
       const logEmbed = new EmbedBuilder()
-        .setColor(0x6c757d)
+        .setColor(result?.isQuickQuit ? 0xf72585 : 0x6c757d)
         .setDescription(
-          `🔴 **@${payload.username}** left \`${String(payload.jobId || "").slice(0, 8)}\` after \`${embeds.fmtDur(
+          `${result?.isQuickQuit ? "⚡" : "🔴"} **@${payload.username}** (${dev}) left \`${String(payload.jobId || "").slice(0, 8)}\` after \`${embeds.fmtDur(
             payload.sessionSec
-          )}\``
+          )}\`${bc}`
         )
         .setTimestamp();
       await this.#sendToChannel("serverLogs", logEmbed);

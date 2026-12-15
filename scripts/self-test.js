@@ -50,6 +50,7 @@ async function run() {
       body: JSON.stringify({
         jobId: "job-alpha-1234",
         placeId: 82842620795855,
+        placeVersion: 42,
         serverCreatedAt: Math.floor(Date.now() / 1000) - 320,
         maxPlayers: 12,
         fps: 59.8,
@@ -77,6 +78,14 @@ async function run() {
             redeemedCodesCount: 2,
             accountAge: 500,
             hasVerifiedBadge: false,
+            deviceType: "Phone",
+            screenRes: "844x390",
+            clientFps: 45,
+            pingMs: 92,
+            memMb: 410,
+            loadSec: 3.2,
+            clientReady: true,
+            lastBreadcrumb: "LaunchStarted",
           },
         ],
       }),
@@ -96,14 +105,18 @@ async function run() {
     const hb2Json = await hb2.json();
     assert.strictEqual(hb2Json.commands.length, 0);
 
-    // Events endpoint: purchase, rare_pull, funnel_step, code_redeem, server_error
+    // Events endpoint: purchase, rare_pull, funnel_step, code_redeem, server_error, client_error, bug_report, softlock, quick-quit + rejoin-loop
     for (const ev of [
       { type: "funnel_step", payload: { userId: 101, step: 1, stepName: "Player Joined" } },
       { type: "funnel_step", payload: { userId: 101, step: 2, stepName: "First Launch" } },
       { type: "purchase", payload: { userId: 101, username: "BuilderOne", itemName: "DoubleCash", itemKind: "GamePass", robux: 399, sessionSec: 400, jobId: "job-alpha-1234" } },
       { type: "rare_pull", payload: { userId: 101, username: "BuilderOne", plantName: "Voidheart Rose", rarity: "Exotic", mutation: "Rainbow", sizeName: "Giant", oddsOneIn: 250000, biomeName: "Umbral Hollow", jobId: "job-alpha-1234" } },
       { type: "code_redeem", payload: { userId: 101, username: "BuilderOne", code: "RELEASE" } },
-      { type: "server_error", payload: { message: "Test error line 1", jobId: "job-alpha-1234" } },
+      { type: "server_error", payload: { message: "Test server error line 1", jobId: "job-alpha-1234", placeVersion: 42 } },
+      { type: "client_error", payload: { userId: 101, username: "BuilderOne", message: "Test client error line 9", deviceType: "Phone", screenRes: "844x390", sampleContext: "@BuilderOne | Phone 844x390 | Biome #7", jobId: "job-alpha-1234", placeVersion: 42 } },
+      { type: "bug_report", payload: { userId: 101, username: "BuilderOne", category: "Controls / Mobile UI", description: "Button feels small on phone", deviceType: "Phone", screenRes: "844x390", clientFps: 42, pingMs: 95, memMb: 420, sessionSec: 120, tutorialStep: 2, biomeIndex: 7, slingshotName: "Cedar Sling", fertilizerName: "Kelp Tonic", fenceLevel: 3, recentErrors: ["Test client error"], breadcrumbs: ["Joined", "ClientLoaded", "LaunchStarted"], jobId: "job-alpha-1234", placeVersion: 42 } },
+      { type: "softlock", payload: { userId: 202, username: "StuckPlayer", kind: "LaunchStuck", detail: "Busy > 45s", deviceType: "Phone", screenRes: "844x390", sessionSec: 48, lastBreadcrumb: "LaunchStarted", jobId: "job-alpha-1234", placeVersion: 42 } },
+      { type: "player_leave", payload: { userId: 202, username: "StuckPlayer", sessionSec: 25, deviceType: "Phone", screenRes: "844x390", clientReady: false, loadSec: 0, lastFps: 18, lastPingMs: 220, lastBreadcrumb: "Joining", hadError: true, jobId: "job-alpha-1234", placeVersion: 42 } },
     ]) {
       const r = await fetch(`${baseUrl}/api/event`, {
         method: "POST",
@@ -113,18 +126,36 @@ async function run() {
       assert.strictEqual(r.status, 200, `Event ${ev.type} failed`);
     }
 
+    // Second join for StuckPlayer should detect rejoinLoop
+    const rejoinRes = await fetch(`${baseUrl}/api/event`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-secret": "test-secret-123" },
+      body: JSON.stringify({ type: "player_join", payload: { userId: 202, username: "StuckPlayer", displayName: "Stuck", jobId: "job-alpha-1234", placeVersion: 42 } }),
+    });
+    const rejoinJson = await rejoinRes.json();
+    assert(rejoinJson.result.rejoinLoop && rejoinJson.result.rejoinLoop.attempts >= 2, "Expected rejoinLoop detection");
+
+    const updatedBug = db.updateBugReportStatus(1, "fixed", "Admin#0001");
+    assert.strictEqual(updatedBug.status, "fixed", "Expected bug status update");
+
     // Verify all analytics & embed builders run cleanly
     assert(embeds.buildExecutiveEmbed(db.getExecutiveStats(), true));
     assert(embeds.buildServersOverviewEmbed(db.getActiveServers()));
     assert(embeds.buildServerDetailEmbed(db.getServerDetail("job-alpha-1234")));
     assert(embeds.buildPlayerEmbed(db.getPlayerProfile("BuilderOne")));
     assert(embeds.buildHealthEmbed(db.getSessionHealth()));
-    assert(embeds.buildFunnelEmbed(db.getFunnelStats()));
+    assert(embeds.buildFunnelEmbed(db.getFunnelStats("Phone"), "Phone"));
     assert(embeds.buildRetentionEmbed(db.getRetentionStats()));
     assert(embeds.buildRevenueEmbed(db.getRevenueStats()));
     assert(embeds.buildProgressionEmbed(db.getProgressionStats()));
-    assert(embeds.buildErrorsEmbed(db.getRecentErrors()));
-    assert.strictEqual(commandsJson.length, 14, "Expected 14 slash commands");
+    assert(embeds.buildErrorsEmbed(db.getRecentErrors(8, "client"), "client"));
+    assert(embeds.buildDevicesEmbed(db.getDeviceStats(86400)));
+    assert(embeds.buildQuickQuitsEmbed(db.getQuickQuitAutopsy(86400)));
+    assert(embeds.buildBugsListEmbed(db.getBugReports("all", 10), "all"));
+    assert(embeds.buildBugTicketEmbed(updatedBug));
+    assert(embeds.buildRejoinLoopEmbed({ username: "StuckPlayer", jobId: "job-alpha-1234", placeVersion: 42 }, rejoinJson.result.rejoinLoop));
+    assert(embeds.buildSoftlockEmbed({ username: "StuckPlayer", kind: "LaunchStuck", deviceType: "Phone", screenRes: "844x390", sessionSec: 48, lastBreadcrumb: "LaunchStarted", jobId: "job-alpha-1234", placeVersion: 42 }));
+    assert.strictEqual(commandsJson.length, 17, "Expected 17 slash commands");
 
     // Live Roblox Public API check
     const api = new RobloxApiClient(testConfig, db, () => {});
@@ -132,7 +163,7 @@ async function run() {
     assert(snap && typeof snap.visits === "number", "Expected live Roblox API snapshot");
     assert(embeds.buildGrowthEmbed(db.getGrowthVelocity()));
 
-    console.log(`ALL SELF-TESTS PASSED! (14 slash commands, HTTP auth/heartbeat/events, SQLite analytics, live Roblox API visits=${snap.visits})`);
+    console.log(`ALL SELF-TESTS PASSED! (17 slash commands, HTTP auth/heartbeat/events, devices/quits/bugs/rejoin-loop, SQLite analytics, live Roblox API visits=${snap.visits})`);
   } finally {
     server.close();
     db.db.close();

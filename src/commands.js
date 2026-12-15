@@ -22,7 +22,19 @@ const commands = [
 
   new SlashCommandBuilder()
     .setName("funnel")
-    .setDescription("First-5-minute onboarding funnel drop-off across all 7 starter steps"),
+    .setDescription("First-5-minute onboarding funnel drop-off across all 7 starter steps")
+    .addStringOption((opt) =>
+      opt
+        .setName("device")
+        .setDescription("Filter funnel by device type (default: All)")
+        .addChoices(
+          { name: "All Devices", value: "All" },
+          { name: "Phone", value: "Phone" },
+          { name: "Tablet", value: "Tablet" },
+          { name: "PC", value: "PC" },
+          { name: "Console", value: "Console" }
+        )
+    ),
 
   new SlashCommandBuilder()
     .setName("retention")
@@ -42,7 +54,40 @@ const commands = [
 
   new SlashCommandBuilder()
     .setName("errors")
-    .setDescription("View recent deduplicated live server script errors"),
+    .setDescription("View recent deduplicated live server & client script errors")
+    .addStringOption((opt) =>
+      opt
+        .setName("source")
+        .setDescription("Filter by error source (default: All)")
+        .addChoices(
+          { name: "All Sources", value: "all" },
+          { name: "Client Only", value: "client" },
+          { name: "Server Only", value: "server" }
+        )
+    ),
+
+  new SlashCommandBuilder()
+    .setName("devices")
+    .setDescription("Device & platform breakdown (Phone/Tablet/PC/Console): <60s quits, load time, FPS & 5m+ rate"),
+
+  new SlashCommandBuilder()
+    .setName("quits")
+    .setDescription("<60s Quick-Quit & Rejoin-Loop autopsy: devices, last breadcrumbs, errors & softlocks"),
+
+  new SlashCommandBuilder()
+    .setName("bugs")
+    .setDescription("View player-submitted bug reports with attached diagnostics")
+    .addStringOption((opt) =>
+      opt
+        .setName("status")
+        .setDescription("Filter by status (default: open)")
+        .addChoices(
+          { name: "Open", value: "open" },
+          { name: "Investigating", value: "investigating" },
+          { name: "Fixed", value: "fixed" },
+          { name: "All", value: "all" }
+        )
+    ),
 
   new SlashCommandBuilder()
     .setName("announce")
