@@ -17,6 +17,8 @@ class DiscordBot {
     this.getRobloxApi = getRobloxApi;
     this.ready = false;
     this.dashboardTimer = null;
+    this.dashboardLastUpdatedAt = 0;
+    this.dashboardLastError = "";
 
     this.client = new Client({
       intents: [GatewayIntentBits.Guilds],
@@ -32,9 +34,10 @@ class DiscordBot {
   }
 
   #wireEvents() {
-    this.client.once("ready", () => {
+    this.client.once("ready", async () => {
       this.ready = true;
       console.log(`[Discord] Logged in as ${this.client.user.tag}`);
+      await this.#recoverDashboardMessage();
       this.#startDashboardLoop();
     });
 
@@ -165,10 +168,13 @@ class DiscordBot {
       await interaction.deferReply({ ephemeral: true });
       const msg = await interaction.channel.send({
         embeds: [embeds.buildExecutiveEmbed(this.db.getExecutiveStats(), true)],
+        components: [this.#buildDashboardComponents()],
       });
       await msg.pin().catch(() => {});
       this.db.setMeta("dashboard_channel_id", interaction.channel.id);
       this.db.setMeta("dashboard_message_id", msg.id);
+      this.dashboardLastUpdatedAt = Math.floor(Date.now() / 1000);
+      this.dashboardLastError = "";
       return interaction.editReply({ content: `Live dashboard pinned in <#${interaction.channel.id}> and set to auto-update every 45s.` });
     }
 
@@ -267,7 +273,27 @@ class DiscordBot {
     );
   }
 
+  #buildDashboardComponents() {
+    return new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId("dashboard_refresh")
+        .setLabel("🔄 Refresh Now")
+        .setStyle(ButtonStyle.Secondary)
+    );
+  }
+
   async #handleButton(interaction) {
+    if (interaction.customId === "dashboard_refresh") {
+      this.db.setMeta("dashboard_channel_id", interaction.channelId);
+      this.db.setMeta("dashboard_message_id", interaction.message.id);
+      this.dashboardLastUpdatedAt = Math.floor(Date.now() / 1000);
+      this.dashboardLastError = "";
+      return interaction.update({
+        embeds: [embeds.buildExecutiveEmbed(this.db.getExecutiveStats(), true)],
+        components: [this.#buildDashboardComponents()],
+      });
+    }
+
     if (interaction.customId === "servers_refresh") {
       const servers = this.db.getActiveServers();
       return interaction.update({
@@ -443,26 +469,72 @@ class DiscordBot {
     }
   }
 
-  async #refreshDashboard() {
+  async #recoverDashboardMessage() {
     if (!this.ready) return;
-    const chId = this.db.getMeta("dashboard_channel_id", this.config.channels.dashboard);
-    const msgId = this.db.getMeta("dashboard_message_id", "");
-    if (!chId || !msgId) return;
+    let chId = this.db.getMeta("dashboard_channel_id", this.config.channels.dashboard);
+    let msgId = this.db.getMeta("dashboard_message_id", this.config.dashboardMessageId);
+
+    if (this.config.dashboardMessageId && !this.db.getMeta("dashboard_message_id", "")) {
+      this.db.setMeta("dashboard_message_id", this.config.dashboardMessageId);
+      msgId = this.config.dashboardMessageId;
+    }
+    if (chId && msgId) return;
+    if (!chId) return;
 
     try {
       const ch = await this.client.channels.fetch(chId);
       if (!ch || !ch.isTextBased()) return;
-      const msg = await ch.messages.fetch(msgId);
-      await msg.edit({ embeds: [embeds.buildExecutiveEmbed(this.db.getExecutiveStats(), true)] });
+      const pinned = await ch.messages.fetchPinned();
+      const match = pinned.find(
+        (m) =>
+          m.author?.id === this.client.user?.id &&
+          m.embeds?.[0]?.title?.includes("Live Dashboard")
+      );
+      if (match) {
+        this.db.setMeta("dashboard_channel_id", chId);
+        this.db.setMeta("dashboard_message_id", match.id);
+        console.log(`[Dashboard] Recovered pinned dashboard message ${match.id} in ${chId}`);
+      }
     } catch (err) {
-      console.warn("[Dashboard] Refresh skipped:", err.message);
+      this.dashboardLastError = err.message;
+      console.warn("[Dashboard] Auto-recovery skipped:", err.message);
+    }
+  }
+
+  async #refreshDashboard() {
+    if (!this.ready) return;
+    let chId = this.db.getMeta("dashboard_channel_id", this.config.channels.dashboard);
+    let msgId = this.db.getMeta("dashboard_message_id", this.config.dashboardMessageId);
+    if (!chId || !msgId) {
+      await this.#recoverDashboardMessage();
+      chId = this.db.getMeta("dashboard_channel_id", this.config.channels.dashboard);
+      msgId = this.db.getMeta("dashboard_message_id", this.config.dashboardMessageId);
+      if (!chId || !msgId) return;
+    }
+
+    try {
+      const ch = await this.client.channels.fetch(chId);
+      if (!ch || !ch.isTextBased()) return;
+      await ch.messages.edit(msgId, {
+        embeds: [embeds.buildExecutiveEmbed(this.db.getExecutiveStats(), true)],
+        components: [this.#buildDashboardComponents()],
+      });
+      this.dashboardLastUpdatedAt = Math.floor(Date.now() / 1000);
+      this.dashboardLastError = "";
+    } catch (err) {
+      this.dashboardLastError = err.message;
+      console.warn("[Dashboard] Refresh failed:", err.message);
     }
   }
 
   #startDashboardLoop() {
     if (this.dashboardTimer) return;
-    this.dashboardTimer = setInterval(() => this.#refreshDashboard(), 45000);
-    this.dashboardTimer.unref?.();
+    setTimeout(() => {
+      this.#refreshDashboard();
+    }, 5000);
+    this.dashboardTimer = setInterval(() => {
+      this.#refreshDashboard();
+    }, 45000);
   }
 
   async start() {

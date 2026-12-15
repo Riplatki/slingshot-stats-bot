@@ -22,6 +22,7 @@ const config = {
     bugs: (process.env.BUG_ALERTS_CHANNEL_ID || "").trim(),
     serverLogs: (process.env.SERVER_LOGS_CHANNEL_ID || "").trim(),
   },
+  dashboardMessageId: (process.env.DASHBOARD_MESSAGE_ID || "").trim(),
 
   vipRobuxThreshold: Number(process.env.VIP_ROBUX_THRESHOLD || 1000),
   dbPath: (process.env.DB_PATH || path.resolve(__dirname, "..", "data", "telemetry.sqlite")).trim(),

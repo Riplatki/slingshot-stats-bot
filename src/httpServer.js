@@ -20,6 +20,8 @@ function createHttpServer(config, db, bot) {
       ccu: stats.ccu,
       activeServers: stats.activeServers,
       uptimeSec: Math.floor(process.uptime()),
+      dashboardLastUpdatedAt: bot?.dashboardLastUpdatedAt || 0,
+      dashboardLastError: bot?.dashboardLastError || "",
     });
   });
 
