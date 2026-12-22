@@ -159,6 +159,12 @@ class DiscordBot {
       return interaction.reply({ embeds: [embeds.buildBugsListEmbed(this.db.getBugReports(status, 10), status)] });
     }
 
+    if (name === "lag") {
+      const tf = interaction.options.getString("timeframe") || "24h";
+      const sec = tf === "1h" ? 3600 : tf === "7d" ? 604800 : 86400;
+      return interaction.reply({ embeds: [embeds.buildLagStatsEmbed(this.db.getLagStats(sec), tf)] });
+    }
+
     // Admin Live-Ops commands
     if (!this.#isAdmin(interaction)) {
       return interaction.reply({ content: "You need Manage Server or the configured Admin role to run Live-Ops commands.", ephemeral: true });
@@ -392,6 +398,8 @@ class DiscordBot {
       }
     } else if (type === "softlock" && result?.shouldAlert) {
       await this.#sendToChannel("bugs", embeds.buildSoftlockEmbed(payload));
+    } else if (type === "lag_event" && result?.shouldAlert) {
+      await this.#sendToChannel("bugs", embeds.buildLagAlertEmbed(payload, result));
     } else if (type === "player_join") {
       if (result?.rejoinLoop) {
         await this.#sendToChannel("bugs", embeds.buildRejoinLoopEmbed(payload, result.rejoinLoop));
@@ -410,28 +418,39 @@ class DiscordBot {
         await this.#sendToChannel("alerts", embed);
       }
       if (this.config.channels.serverLogs) {
+        const isPrem = Boolean(payload.isPremium);
         const logEmbed = new EmbedBuilder()
-          .setColor(0x3bd16f)
+          .setColor(isPrem ? 0x00f5d4 : 0x3bd16f)
           .setDescription(
-            `🟢 **@${payload.username}** joined \`${String(payload.jobId || "").slice(0, 8)}\` (${
-              result?.isReturning ? "Returning" : "New Player"
-            })`
+            isPrem
+              ? `💎 **PLUS / PREMIUM PLAYER JOINED!** **@${payload.username}** joined \`${String(payload.jobId || "").slice(0, 8)}\` (${
+                  result?.isReturning ? "Returning" : "New Player"
+                })`
+              : `🟢 **@${payload.username}** joined \`${String(payload.jobId || "").slice(0, 8)}\` (${
+                  result?.isReturning ? "Returning" : "New Player"
+                })`
           )
           .setTimestamp();
         await this.#sendToChannel("serverLogs", logEmbed);
       }
-    } else if (type === "player_leave" && this.config.channels.serverLogs) {
-      const dev = embeds.deviceBadge(payload.deviceType);
-      const bc = payload.lastBreadcrumb ? ` • Last: \`${payload.lastBreadcrumb}\`` : "";
-      const logEmbed = new EmbedBuilder()
-        .setColor(result?.isQuickQuit ? 0xf72585 : 0x6c757d)
-        .setDescription(
-          `${result?.isQuickQuit ? "⚡" : "🔴"} **@${payload.username}** (${dev}) left \`${String(payload.jobId || "").slice(0, 8)}\` after \`${embeds.fmtDur(
-            payload.sessionSec
-          )}\`${bc}`
-        )
-        .setTimestamp();
-      await this.#sendToChannel("serverLogs", logEmbed);
+    } else if (type === "player_leave") {
+      if (result?.premiumPayout) {
+        await this.#sendToChannel("purchases", embeds.buildPremiumPayoutEmbed(payload, result.premiumPayout));
+      }
+      if (this.config.channels.serverLogs) {
+        const dev = embeds.deviceBadge(payload.deviceType);
+        const prem = payload.isPremium ? " 💎" : "";
+        const bc = payload.lastBreadcrumb ? ` • Last: \`${payload.lastBreadcrumb}\`` : "";
+        const logEmbed = new EmbedBuilder()
+          .setColor(result?.isQuickQuit ? 0xf72585 : 0x6c757d)
+          .setDescription(
+            `${result?.isQuickQuit ? "⚡" : "🔴"} **@${payload.username}**${prem} (${dev}) left \`${String(payload.jobId || "").slice(0, 8)}\` after \`${embeds.fmtDur(
+              payload.sessionSec
+            )}\`${bc}`
+          )
+          .setTimestamp();
+        await this.#sendToChannel("serverLogs", logEmbed);
+      }
     }
   }
 

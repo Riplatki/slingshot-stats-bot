@@ -234,6 +234,33 @@ class TelemetryDB {
       );
       CREATE INDEX IF NOT EXISTS idx_softlocks_created ON softlocks(created_at);
 
+      CREATE TABLE IF NOT EXISTS lag_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        username TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        fps REAL NOT NULL DEFAULT 60,
+        min_fps REAL NOT NULL DEFAULT 60,
+        max_stall_ms INTEGER NOT NULL DEFAULT 0,
+        duration_sec REAL NOT NULL DEFAULT 0,
+        spike_count INTEGER NOT NULL DEFAULT 0,
+        spikes_per_min INTEGER NOT NULL DEFAULT 0,
+        mem_mb INTEGER NOT NULL DEFAULT 0,
+        ping_ms INTEGER NOT NULL DEFAULT 0,
+        device_type TEXT DEFAULT 'Unknown',
+        screen_res TEXT DEFAULT '',
+        world_num INTEGER NOT NULL DEFAULT 1,
+        area TEXT DEFAULT 'Lobby',
+        biome TEXT DEFAULT 'Lobby',
+        action TEXT DEFAULT 'Idle',
+        session_sec INTEGER NOT NULL DEFAULT 0,
+        last_breadcrumb TEXT DEFAULT '',
+        job_id TEXT DEFAULT '',
+        place_version INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_lag_events_created ON lag_events(created_at);
+
       CREATE TABLE IF NOT EXISTS meta (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -260,6 +287,15 @@ class TelemetryDB {
     this.#ensureColumn("live_players", "load_sec", "REAL NOT NULL DEFAULT 0");
     this.#ensureColumn("live_players", "client_ready", "INTEGER NOT NULL DEFAULT 0");
     this.#ensureColumn("live_players", "last_breadcrumb", "TEXT DEFAULT 'Joined'");
+    this.#ensureColumn("live_players", "is_premium", "INTEGER NOT NULL DEFAULT 0");
+    this.#ensureColumn("live_players", "world_num", "INTEGER NOT NULL DEFAULT 1");
+    this.#ensureColumn("live_players", "current_area", "TEXT DEFAULT 'Lobby'");
+    this.#ensureColumn("live_players", "current_biome", "TEXT DEFAULT 'Lobby'");
+    this.#ensureColumn("live_players", "current_action", "TEXT DEFAULT ''");
+    this.#ensureColumn("live_players", "spikes_per_min", "INTEGER NOT NULL DEFAULT 0");
+
+    this.#ensureColumn("sessions", "is_premium", "INTEGER NOT NULL DEFAULT 0");
+    this.#ensureColumn("players_lifetime", "is_premium", "INTEGER NOT NULL DEFAULT 0");
 
     this.#ensureColumn("sessions", "device_type", "TEXT DEFAULT 'Unknown'");
     this.#ensureColumn("sessions", "screen_res", "TEXT DEFAULT ''");
@@ -364,8 +400,9 @@ class TelemetryDB {
           job_id, user_id, username, display_name, joined_at, session_sec, lifetime_playtime_sec,
           is_new, throw_level, highest_biome, slingshot_id, slingshot_name, fertilizer_id, fertilizer_name,
           fence_level, placed_count, income_per_sec, cash, daily_streak, account_age, has_verified_badge, updated_at,
-          device_type, screen_res, client_fps, ping_ms, mem_mb, load_sec, client_ready, last_breadcrumb
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          device_type, screen_res, client_fps, ping_ms, mem_mb, load_sec, client_ready, last_breadcrumb,
+          is_premium, world_num, current_area, current_biome, current_action, spikes_per_min
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(job_id, user_id) DO UPDATE SET
           username = excluded.username,
           display_name = excluded.display_name,
@@ -392,7 +429,13 @@ class TelemetryDB {
           mem_mb = excluded.mem_mb,
           load_sec = CASE WHEN excluded.load_sec > 0 THEN excluded.load_sec ELSE live_players.load_sec END,
           client_ready = MAX(live_players.client_ready, excluded.client_ready),
-          last_breadcrumb = CASE WHEN excluded.last_breadcrumb != '' THEN excluded.last_breadcrumb ELSE live_players.last_breadcrumb END`
+          last_breadcrumb = CASE WHEN excluded.last_breadcrumb != '' THEN excluded.last_breadcrumb ELSE live_players.last_breadcrumb END,
+          is_premium = MAX(live_players.is_premium, excluded.is_premium),
+          world_num = excluded.world_num,
+          current_area = excluded.current_area,
+          current_biome = excluded.current_biome,
+          current_action = excluded.current_action,
+          spikes_per_min = excluded.spikes_per_min`
       );
 
       const findOpenSession = this.db.prepare(
@@ -499,7 +542,13 @@ class TelemetryDB {
           memMb,
           loadSec,
           clientReady,
-          lastBreadcrumb
+          lastBreadcrumb,
+          p.isPremium ? 1 : 0,
+          Number(p.world || 1),
+          String(p.area || "Lobby"),
+          String(p.biome || "Lobby"),
+          String(p.action || ""),
+          Math.max(0, Math.floor(Number(p.spikesPerMin || 0)))
         );
 
         const openSess = findOpenSession.get(jobId, uid);
@@ -637,15 +686,16 @@ class TelemetryDB {
 
       this.db
         .prepare(
-          `INSERT INTO players_lifetime (user_id, username, display_name, first_seen_at, last_seen_at, total_sessions, account_age, has_verified_badge)
-           VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+          `INSERT INTO players_lifetime (user_id, username, display_name, first_seen_at, last_seen_at, total_sessions, account_age, has_verified_badge, is_premium)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
            ON CONFLICT(user_id) DO UPDATE SET
              username = excluded.username,
              display_name = excluded.display_name,
              last_seen_at = excluded.last_seen_at,
              total_sessions = players_lifetime.total_sessions + 1,
              account_age = excluded.account_age,
-             has_verified_badge = excluded.has_verified_badge`
+             has_verified_badge = excluded.has_verified_badge,
+             is_premium = MAX(players_lifetime.is_premium, excluded.is_premium)`
         )
         .run(
           uid,
@@ -654,7 +704,8 @@ class TelemetryDB {
           t,
           t,
           Number(payload.accountAge || 0),
-          payload.hasVerifiedBadge ? 1 : 0
+          payload.hasVerifiedBadge ? 1 : 0,
+          payload.isPremium ? 1 : 0
         );
 
       return {
@@ -772,11 +823,20 @@ class TelemetryDB {
            SET last_seen_at = ?,
                total_playtime_sec = total_playtime_sec + ?,
                last_device = CASE WHEN ? != 'Unknown' THEN ? ELSE last_device END,
-               last_screen_res = CASE WHEN ? != '' THEN ? ELSE last_screen_res END
+               last_screen_res = CASE WHEN ? != '' THEN ? ELSE last_screen_res END,
+               is_premium = MAX(is_premium, ?)
            WHERE user_id = ?`
         )
-        .run(t, sessionSec, deviceType, deviceType, screenRes, screenRes, uid);
-      return { event: type, sessionSec, isQuickQuit: sessionSec <= 60 };
+        .run(t, sessionSec, deviceType, deviceType, screenRes, screenRes, payload.isPremium ? 1 : 0, uid);
+
+      const isPremium = Boolean(payload.isPremium);
+      let premiumPayout = null;
+      if (isPremium && sessionSec >= 2400) {
+        const mins = Math.round(sessionSec / 60);
+        const estimatedRobux = Math.max(10, Math.round(mins * 0.25));
+        premiumPayout = { minutes: mins, estimatedRobux, sessionSec };
+      }
+      return { event: type, sessionSec, isQuickQuit: sessionSec <= 60, isPremium, premiumPayout };
     }
 
     if (type === "funnel_step") {
@@ -956,6 +1016,65 @@ class TelemetryDB {
       const shouldAlert = t - lastAlert >= 120;
       if (shouldAlert) this.setMeta(metaKey, t);
       return { event: type, id: Number(info.lastInsertRowid), shouldAlert };
+    }
+
+    if (type === "lag_event") {
+      const uid = Number(payload.userId || 0);
+      const sev = String(payload.severity || "lag_spike");
+      const worldNum = Number(payload.world || 1) === 2 ? 2 : 1;
+      const area = String(payload.area || "Lobby").slice(0, 48);
+      const biome = String(payload.biome || "Lobby").slice(0, 64);
+      const action = String(payload.action || "Idle").slice(0, 64);
+
+      const info = this.db
+        .prepare(
+          `INSERT INTO lag_events (
+            user_id, username, severity, fps, min_fps, max_stall_ms, duration_sec, spike_count, spikes_per_min,
+            mem_mb, ping_ms, device_type, screen_res, world_num, area, biome, action, session_sec, last_breadcrumb,
+            job_id, place_version, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          uid,
+          String(payload.username || "Player").slice(0, 64),
+          sev,
+          Number(payload.fps ?? 60),
+          Number(payload.minFps ?? 60),
+          Math.max(0, Math.floor(Number(payload.maxStallMs || 0))),
+          Math.max(0, Number(payload.durationSec || 0)),
+          Math.max(0, Math.floor(Number(payload.spikeCount || 0))),
+          Math.max(0, Math.floor(Number(payload.spikesPerMin || 0))),
+          Math.max(0, Math.floor(Number(payload.memMb || 0))),
+          Math.max(0, Math.floor(Number(payload.pingMs || 0))),
+          String(payload.deviceType || "Unknown"),
+          String(payload.screenRes || ""),
+          worldNum,
+          area,
+          biome,
+          action,
+          Math.max(0, Math.floor(Number(payload.sessionSec || 0))),
+          String(payload.lastBreadcrumb || "").slice(0, 340),
+          String(payload.jobId || ""),
+          Number(payload.placeVersion || 0),
+          t
+        );
+
+      const cooldown = sev === "lag_bomb" ? 90 : 180;
+      const metaKey = `lag_alert_${uid}_${sev}`;
+      const lastAlert = Number(this.getMeta(metaKey, "0"));
+      const shouldAlert = t - lastAlert >= cooldown;
+      if (shouldAlert) this.setMeta(metaKey, t);
+
+      const hotspotRow = this.db
+        .prepare("SELECT COUNT(DISTINCT user_id) AS cnt FROM lag_events WHERE created_at >= ? AND biome = ? AND action = ?")
+        .get(t - 600, biome, action);
+
+      return {
+        event: type,
+        id: Number(info.lastInsertRowid),
+        shouldAlert,
+        recentAreaPlayers: Number(hotspotRow?.cnt || 1),
+      };
     }
 
     if (type === "server_shutdown") {
@@ -1453,6 +1572,90 @@ class TelemetryDB {
       rejoinLoopers,
       byVersion,
       recentSoftlocks,
+    };
+  }
+
+  getLagStats(windowSec = 86400) {
+    const since = nowSec() - windowSec;
+    const summary = this.db
+      .prepare(
+        `SELECT
+           COUNT(*) AS totalEvents,
+           SUM(CASE WHEN severity = 'lag_bomb' THEN 1 ELSE 0 END) AS lagBombs,
+           SUM(CASE WHEN severity = 'lag_spike' THEN 1 ELSE 0 END) AS lagSpikes,
+           SUM(CASE WHEN severity = 'low_fps' THEN 1 ELSE 0 END) AS lowFpsEvents,
+           COUNT(DISTINCT user_id) AS uniquePlayers
+         FROM lag_events WHERE created_at >= ?`
+      )
+      .get(since);
+
+    const topBiomes = this.db
+      .prepare(
+        `SELECT biome, world_num, COUNT(*) AS cnt, ROUND(AVG(min_fps)) AS avgMinFps, MAX(max_stall_ms) AS maxStallMs
+         FROM lag_events WHERE created_at >= ?
+         GROUP BY biome, world_num
+         ORDER BY cnt DESC LIMIT 6`
+      )
+      .all(since);
+
+    const topActions = this.db
+      .prepare(
+        `SELECT action, COUNT(*) AS cnt, ROUND(AVG(min_fps)) AS avgMinFps, ROUND(AVG(duration_sec), 1) AS avgDur
+         FROM lag_events WHERE created_at >= ?
+         GROUP BY action
+         ORDER BY cnt DESC LIMIT 6`
+      )
+      .all(since);
+
+    const topAreas = this.db
+      .prepare(
+        `SELECT area, world_num, COUNT(*) AS cnt, ROUND(AVG(min_fps)) AS avgMinFps
+         FROM lag_events WHERE created_at >= ?
+         GROUP BY area, world_num
+         ORDER BY cnt DESC LIMIT 6`
+      )
+      .all(since);
+
+    const byDevice = this.db
+      .prepare(
+        `SELECT device_type, COUNT(*) AS cnt, ROUND(AVG(min_fps)) AS avgMinFps,
+                SUM(CASE WHEN severity = 'lag_bomb' THEN 1 ELSE 0 END) AS bombs
+         FROM lag_events WHERE created_at >= ?
+         GROUP BY device_type
+         ORDER BY cnt DESC`
+      )
+      .all(since);
+
+    const liveLowFpsPlayers = this.db
+      .prepare(
+        `SELECT username, device_type, client_fps, mem_mb, spikes_per_min, world_num, current_area, current_biome, current_action
+         FROM live_players
+         WHERE client_fps < 25 OR spikes_per_min >= 4
+         ORDER BY client_fps ASC LIMIT 10`
+      )
+      .all();
+
+    const recentBombs = this.db
+      .prepare(
+        `SELECT username, device_type, severity, min_fps, max_stall_ms, duration_sec, spikes_per_min, world_num, area, biome, action, created_at
+         FROM lag_events WHERE created_at >= ?
+         ORDER BY created_at DESC LIMIT 5`
+      )
+      .all(since);
+
+    return {
+      windowSec,
+      totalEvents: Number(summary?.totalEvents || 0),
+      lagBombs: Number(summary?.lagBombs || 0),
+      lagSpikes: Number(summary?.lagSpikes || 0),
+      lowFpsEvents: Number(summary?.lowFpsEvents || 0),
+      uniquePlayers: Number(summary?.uniquePlayers || 0),
+      topBiomes,
+      topActions,
+      topAreas,
+      byDevice,
+      liveLowFpsPlayers,
+      recentBombs,
     };
   }
 

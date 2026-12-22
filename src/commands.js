@@ -90,6 +90,20 @@ const commands = [
     ),
 
   new SlashCommandBuilder()
+    .setName("lag")
+    .setDescription("Live FPS, lag spikes, lag bombs & laggiest biomes/areas/actions")
+    .addStringOption((opt) =>
+      opt
+        .setName("timeframe")
+        .setDescription("Time window (default: 24h)")
+        .addChoices(
+          { name: "Last 1 Hour", value: "1h" },
+          { name: "Last 24 Hours", value: "24h" },
+          { name: "Last 7 Days", value: "7d" }
+        )
+    ),
+
+  new SlashCommandBuilder()
     .setName("announce")
     .setDescription("[Admin] Send a global toast announcement to all active game servers")
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)

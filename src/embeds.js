@@ -171,14 +171,16 @@ function buildServerDetailEmbed(detail) {
       ? ["*(Server has 0 players right now)*"]
       : players.slice(0, 15).map((p, idx) => {
           const tag = p.is_new ? "🆕" : "🔁";
+          const prem = p.is_premium ? "💎" : "";
           const verified = p.has_verified_badge ? "☑️" : "";
           const dev = deviceBadge(p.device_type);
           const res = p.screen_res ? ` \`${p.screen_res}\`` : "";
-          const fpsStr = p.client_fps ? `FPS \`${Math.round(p.client_fps)}\`` : "";
+          const fpsStr = p.client_fps ? `FPS \`${Math.round(p.client_fps)}\`${p.spikes_per_min ? ` (${p.spikes_per_min}/m)` : ""}` : "";
           const pingStr = p.ping_ms ? `Ping \`${Math.round(p.ping_ms)}ms\`` : "";
-          const perf = [fpsStr, pingStr].filter(Boolean).join(" • ");
+          const locStr = p.current_biome ? `W${p.world_num || 1}: \`${p.current_biome}\`` : "";
+          const perf = [fpsStr, pingStr, locStr].filter(Boolean).join(" • ");
           const bc = p.last_breadcrumb ? ` • Step: \`${p.last_breadcrumb}\`` : "";
-          return `**${idx + 1}. ${tag} @${p.username}**${verified} (${dev}${res}) — \`${fmtDur(p.session_sec)}\` (Total: \`${fmtDur(
+          return `**${idx + 1}. ${tag}${prem} @${p.username}**${verified} (${dev}${res}) — \`${fmtDur(p.session_sec)}\` (Total: \`${fmtDur(
             p.lifetime_playtime_sec
           )}\`)\n   ↳ Biome **#${p.highest_biome}** • \`${p.slingshot_name}\` • \`$${fmtShort(p.income_per_sec)}/s\`${perf ? ` • ${perf}` : ""}${bc}`;
         });
@@ -217,12 +219,15 @@ function buildPlayerEmbed(profile) {
     ? `🟢 **ONLINE** in \`${live.job_id.slice(0, 8)}\` (Session: \`${fmtDur(live.session_sec)}\`) • ${devStr}`
     : `⚫ **OFFLINE** (Last seen <t:${lt.last_seen_at}:R>) • Last Device: ${devStr}`;
 
+  const premTag = lt.is_premium || live?.is_premium ? " 💎 PLUS" : "";
   const extraPerf = live
-    ? `\n**FPS / Ping:** \`${Math.round(live.client_fps || 60)}\` / \`${Math.round(live.ping_ms || 0)}ms\`\n**Last Action:** \`${live.last_breadcrumb || "Joined"}\``
+    ? `\n**FPS / Ping:** \`${Math.round(live.client_fps || 60)}\` / \`${Math.round(live.ping_ms || 0)}ms\`${
+        live.spikes_per_min ? ` (\`${live.spikes_per_min}\` spikes/m)` : ""
+      }\n**Location / Action:** \`W${live.world_num || 1} • ${live.current_biome || "Lobby"} • ${live.current_action || "Idle"}\`\n**Last Action:** \`${live.last_breadcrumb || "Joined"}\``
     : "";
 
   return new EmbedBuilder()
-    .setTitle(`👤 ${lt.display_name} (@${lt.username})`)
+    .setTitle(`👤 ${lt.display_name} (@${lt.username})${premTag}`)
     .setColor(live ? 0x3bd16f : 0x6c757d)
     .setDescription(statusLine)
     .addFields(
@@ -656,6 +661,142 @@ function buildSoftlockEmbed(payload) {
     .setTimestamp();
 }
 
+function buildPremiumPayoutEmbed(payload, premiumPayout) {
+  return new EmbedBuilder()
+    .setTitle("💎 Plus / Premium Engagement Payout!")
+    .setColor(0x00f5d4)
+    .setDescription(
+      `**@${payload.username}** (${deviceBadge(payload.deviceType)}) stayed for **${premiumPayout.minutes}m** (\`${fmtDur(
+        premiumPayout.sessionSec
+      )}\`) and qualified for Roblox Engagement-Based Payouts!`
+    )
+    .addFields(
+      { name: "Playtime", value: `\`${fmtDur(premiumPayout.sessionSec)}\` (${premiumPayout.minutes} mins)`, inline: true },
+      { name: "Est. Robux Made", value: `\`~R$ ${fmtInt(premiumPayout.estimatedRobux)}+\` *(min 10 R$)*`, inline: true },
+      { name: "Server", value: `\`${String(payload.jobId || "").slice(0, 8)}\``, inline: true }
+    )
+    .setTimestamp();
+}
+
+function buildLagAlertEmbed(payload, result = {}) {
+  const sev = String(payload.severity || "lag_spike");
+  const titleMap = {
+    lag_bomb: "💣 LAG BOMB Detected!",
+    lag_spike: "⚡ Lag Spikes Detected",
+    low_fps: "📉 Sustained Low FPS",
+  };
+  const colorMap = {
+    lag_bomb: 0xe63946,
+    lag_spike: 0xf77f00,
+    low_fps: 0xffbe0b,
+  };
+  const hotspotLine =
+    (result.recentAreaPlayers || 0) >= 2
+      ? `\n🔥 **Hotspot:** ${result.recentAreaPlayers} players lagged at **${payload.biome} / ${payload.action}** in the last 10m!`
+      : "";
+
+  return new EmbedBuilder()
+    .setTitle(titleMap[sev] || "⚡ FPS / Lag Alert")
+    .setColor(colorMap[sev] || 0xf77f00)
+    .setDescription(
+      `**@${payload.username}** (${deviceBadge(payload.deviceType)} ${payload.screenRes || ""}) hit severe frame drops!${hotspotLine}`
+    )
+    .addFields(
+      {
+        name: "FPS & Constancy",
+        value: [
+          `**Current / Min FPS:** \`${Math.round(payload.fps || 0)}\` / \`${Math.round(payload.minFps || 0)} fps\``,
+          `**Worst Stall:** \`${fmtInt(payload.maxStallMs || 0)}ms\` • **Duration:** \`${Number(payload.durationSec || 0).toFixed(1)}s\``,
+          `**Spikes:** \`${fmtInt(payload.spikeCount || 0)}\` in 15s (\`${fmtInt(payload.spikesPerMin || 0)}/min\`)`,
+        ].join("\n"),
+        inline: true,
+      },
+      {
+        name: "Where & What Action",
+        value: [
+          `**World / Biome:** \`World ${payload.world || 1} • ${payload.biome || "Lobby"}\``,
+          `**Area:** \`${payload.area || "Lobby"}\``,
+          `**Action:** \`${payload.action || "Idle"}\``,
+        ].join("\n"),
+        inline: true,
+      },
+      {
+        name: "Memory / Ping / Trail",
+        value: `Mem: \`${fmtInt(payload.memMb || 0)} MB\` • Ping: \`${fmtInt(payload.pingMs || 0)}ms\` • Server: \`${String(
+          payload.jobId || ""
+        ).slice(0, 8)}\` (v${payload.placeVersion || "?"})\n\`${String(payload.lastBreadcrumb || "").slice(0, 180)}\``,
+        inline: false,
+      }
+    )
+    .setTimestamp();
+}
+
+function buildLagStatsEmbed(stats, timeframeLabel = "24h") {
+  const liveLines =
+    stats.liveLowFpsPlayers.length > 0
+      ? stats.liveLowFpsPlayers
+          .slice(0, 6)
+          .map(
+            (p) =>
+              `• **@${p.username}** (${deviceBadge(p.device_type)}): \`${Math.round(p.client_fps)}fps\` • \`${
+                p.spikes_per_min || 0
+              }/m\` • \`${p.mem_mb || 0}MB\` @ \`W${p.world_num || 1}: ${p.current_biome || "Lobby"} (${p.current_action || "Idle"})\``
+          )
+          .join("\n")
+      : "*All live players running smoothly (>= 25 FPS)*";
+
+  const biomeLines =
+    stats.topBiomes.length > 0
+      ? stats.topBiomes
+          .map((b) => `• **W${b.world_num} ${b.biome}**: \`${b.cnt}x\` (avg min \`${b.avgMinFps}fps\`, max stall \`${b.maxStallMs}ms\`)`)
+          .join("\n")
+      : "*No lag spikes recorded*";
+
+  const actionLines =
+    stats.topActions.length > 0
+      ? stats.topActions
+          .map((a) => `• **${a.action}**: \`${a.cnt}x\` (avg min \`${a.avgMinFps}fps\`, \`${a.avgDur}s\`)`)
+          .join("\n")
+      : "*No lag actions recorded*";
+
+  const devLines =
+    stats.byDevice.length > 0
+      ? stats.byDevice
+          .map((d) => `${deviceBadge(d.device_type)}: \`${d.cnt}x\` (\`${d.bombs}\` bombs, avg \`${d.avgMinFps}fps\`)`)
+          .join(" • ")
+      : "*None*";
+
+  const recentLines =
+    stats.recentBombs.length > 0
+      ? stats.recentBombs
+          .slice(0, 4)
+          .map(
+            (r) =>
+              `• **@${r.username}** (${deviceBadge(r.device_type)}) \`${r.severity}\` \`${Math.round(r.min_fps)}fps\` (\`${
+                r.max_stall_ms
+              }ms\`) @ **${r.biome}** (${r.action}) <t:${r.created_at}:R>`
+          )
+          .join("\n")
+      : "*None*";
+
+  return new EmbedBuilder()
+    .setTitle(`📊 Live FPS & Lag Telemetry (${timeframeLabel})`)
+    .setColor(stats.lagBombs > 0 ? 0xe63946 : 0x00b4d8)
+    .setDescription(
+      `Total Events: **${fmtInt(stats.totalEvents)}** • 💣 Bombs: **${fmtInt(stats.lagBombs)}** • ⚡ Spikes: **${fmtInt(
+        stats.lagSpikes
+      )}** • 📉 Low FPS: **${fmtInt(stats.lowFpsEvents)}** • Players Affected: **${fmtInt(stats.uniquePlayers)}**`
+    )
+    .addFields(
+      { name: "🔴 Currently Lagging Players (Live)", value: liveLines.slice(0, 1024), inline: false },
+      { name: "🗺️ Laggiest Biomes / Worlds", value: biomeLines.slice(0, 1024), inline: true },
+      { name: "🎯 Laggiest Actions", value: actionLines.slice(0, 1024), inline: true },
+      { name: "📱 By Device", value: devLines.slice(0, 1024), inline: false },
+      { name: "🕒 Recent Lag Events", value: recentLines.slice(0, 1024), inline: false }
+    )
+    .setTimestamp();
+}
+
 module.exports = {
   fmtInt,
   fmtShort,
@@ -679,4 +820,7 @@ module.exports = {
   buildBugsListEmbed,
   buildRejoinLoopEmbed,
   buildSoftlockEmbed,
+  buildPremiumPayoutEmbed,
+  buildLagAlertEmbed,
+  buildLagStatsEmbed,
 };

@@ -135,6 +135,71 @@ async function run() {
     const rejoinJson = await rejoinRes.json();
     assert(rejoinJson.result.rejoinLoop && rejoinJson.result.rejoinLoop.attempts >= 2, "Expected rejoinLoop detection");
 
+    // Premium ("Plus") join & leave payout checks (<40m = no payout, >=40m = >=10 Robux payout)
+    const premShort = db.recordEvent("player_leave", { userId: 303, username: "PlusShort", sessionSec: 900, isPremium: true, deviceType: "PC", jobId: "job-alpha-1234" });
+    assert.strictEqual(premShort.isPremium, true);
+    assert.strictEqual(premShort.premiumPayout, null, "Expected no payout under 40 mins");
+
+    const premLong = db.recordEvent("player_leave", { userId: 304, username: "PlusLong", sessionSec: 2700, isPremium: true, deviceType: "Phone", jobId: "job-alpha-1234" });
+    assert.strictEqual(premLong.isPremium, true);
+    assert(premLong.premiumPayout && premLong.premiumPayout.estimatedRobux >= 10, "Expected >= 10 Robux estimated payout for 45m Premium session");
+
+    // Lag event ingestion, rate-limit, hotspot & stats
+    const lag1 = db.recordEvent("lag_event", {
+      userId: 101,
+      username: "BuilderOne",
+      severity: "lag_bomb",
+      fps: 11,
+      minFps: 5,
+      maxStallMs: 920,
+      durationSec: 4.5,
+      spikeCount: 7,
+      spikesPerMin: 14,
+      memMb: 2100,
+      pingMs: 85,
+      deviceType: "Console",
+      screenRes: "1920x1080",
+      world: 2,
+      area: "World2Portal",
+      biome: "World 2 Portal",
+      action: "Going to World 2",
+      sessionSec: 420,
+      lastBreadcrumb: "W2@415s",
+      jobId: "job-alpha-1234",
+      placeVersion: 42,
+    });
+    assert.strictEqual(lag1.shouldAlert, true, "First lag_bomb should alert");
+    const lag2 = db.recordEvent("lag_event", {
+      userId: 101,
+      username: "BuilderOne",
+      severity: "lag_bomb",
+      fps: 14,
+      minFps: 8,
+      maxStallMs: 650,
+      world: 2,
+      area: "World2Portal",
+      biome: "World 2 Portal",
+      action: "Going to World 2",
+      jobId: "job-alpha-1234",
+    });
+    assert.strictEqual(lag2.shouldAlert, false, "Duplicate lag_bomb inside cooldown should be rate-limited");
+    const lag3 = db.recordEvent("lag_event", {
+      userId: 202,
+      username: "StuckPlayer",
+      severity: "lag_spike",
+      fps: 22,
+      minFps: 14,
+      maxStallMs: 320,
+      spikeCount: 4,
+      spikesPerMin: 9,
+      world: 2,
+      area: "World2Portal",
+      biome: "World 2 Portal",
+      action: "Going to World 2",
+      jobId: "job-alpha-1234",
+    });
+    assert.strictEqual(lag3.recentAreaPlayers, 2, "Expected hotspot count of 2 distinct players");
+
     const updatedBug = db.updateBugReportStatus(1, "fixed", "Admin#0001");
     assert.strictEqual(updatedBug.status, "fixed", "Expected bug status update");
 
@@ -155,7 +220,10 @@ async function run() {
     assert(embeds.buildBugTicketEmbed(updatedBug));
     assert(embeds.buildRejoinLoopEmbed({ username: "StuckPlayer", jobId: "job-alpha-1234", placeVersion: 42 }, rejoinJson.result.rejoinLoop));
     assert(embeds.buildSoftlockEmbed({ username: "StuckPlayer", kind: "LaunchStuck", deviceType: "Phone", screenRes: "844x390", sessionSec: 48, lastBreadcrumb: "LaunchStarted", jobId: "job-alpha-1234", placeVersion: 42 }));
-    assert.strictEqual(commandsJson.length, 17, "Expected 17 slash commands");
+    assert(embeds.buildPremiumPayoutEmbed({ username: "PlusLong", deviceType: "Phone", jobId: "job-alpha-1234" }, premLong.premiumPayout));
+    assert(embeds.buildLagAlertEmbed({ username: "BuilderOne", severity: "lag_bomb", fps: 11, minFps: 5, maxStallMs: 920, durationSec: 4.5, spikeCount: 7, spikesPerMin: 14, memMb: 2100, pingMs: 85, deviceType: "Console", world: 2, area: "World2Portal", biome: "World 2 Portal", action: "Going to World 2", jobId: "job-alpha-1234", placeVersion: 42 }, lag3));
+    assert(embeds.buildLagStatsEmbed(db.getLagStats(86400), "24h"));
+    assert.strictEqual(commandsJson.length, 18, "Expected 18 slash commands");
 
     // Live Roblox Public API check
     const api = new RobloxApiClient(testConfig, db, () => {});
